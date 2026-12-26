@@ -1,0 +1,162 @@
+/// The pane under the cells: a player at the left, and how busy the Mac is at the right. Without music, only the numbers, in one
+/// line. Nothing in it moves when a title or a number changes.
+namespace core
+
+/// The numbers in the bar from left to right. Each is also the name of its setting.
+pub const WIDGETS: [str; 6] = ["cpu", "memory", "network", "disk", "battery", "clock"]
+pub const CPU: u64 = 0
+pub const MEMORY: u64 = 1
+pub const NETWORK: u64 = 2
+pub const DISK: u64 = 3
+pub const BATTERY: u64 = 4
+pub const CLOCK: u64 = 5
+/// The room for the symbol of each, and between it and the number.
+const SYMBOLS: [f64; 6] = [17.0, 18.0, 17.0, 19.0, 24.0, 17.0]
+/// The widest of them. In columns, all symbols stand in the middle of this.
+const SYMBOL: f64 = 24.0
+const NEAR: f64 = 6.0
+const BETWEEN: f64 = 18.0
+/// "100%" is this much wider than "88%". Between two numbers that goes into the gap.
+pub const LONGER: f64 = 7.0
+
+const PAD: f64 = 16.0
+pub const COVER: f64 = 64.0
+/// The player is as high as its cover, with the same room on every side.
+const PLAYER_H: f64 = 96.0
+const NUMBERS_H: f64 = 44.0
+/// Back, play and on.
+const BUTTON: f64 = 34.0
+const WORDS_LEAST: f64 = 170.0
+/// Wider, the time would be a very long line.
+const BAR_MOST: f64 = 820.0
+/// Between two lines of numbers.
+const LINE: f64 = 23.0
+
+/// The pane: where it lies under the cells, its corners, and what is in it, counted from its own corner. The words of the song
+/// are `words_w` wide, the time `time_w`. `count` widgets are shown in `cols` columns of `col_w`, from `from` on.
+@derive(Copy, Eq) pub struct Bar { x: f64, y: f64, w: f64, h: f64, round: f64, words_x: f64, words_w: f64, time_w: f64, play_x: f64, line_x: f64, count: u64, cols: u64, col_w: f64, from: f64 }
+
+/// How wide the first `count` widgets are in one line.
+priv fn widgets_w(s: Shape, count: u64) -> f64 {
+    let out: f64 = 0.0
+    let seen: u64 = 0
+    for i in 0..6u64 {
+        if s.wide[i] <= 0.0 || seen == count { continue }
+        out += SYMBOLS[i] + NEAR + s.wide[i] + (if seen > 0 { BETWEEN } else { 0.0 })
+        seen += 1
+        if i == CPU && seen == count { out += LONGER }
+    }
+    out
+}
+
+/// The pane under cells that are `over` wide. What finds no room goes, the last number first.
+fn bar(s: Shape, over: f64, most: f64) -> Bar {
+    let out = Bar { x: 0.0, y: 0.0, w: 0.0, h: 0.0, round: 0.0, words_x: PAD + COVER + 14.0, words_w: 0.0, time_w: 0.0, play_x: 0.0, line_x: 0.0, count: 0, cols: 1, col_w: 0.0, from: 0.0 }
+    let widest: f64 = 0.0
+    for one in s.wide { if one > 0.0 { out.count += 1; widest = std.num.max(widest, one) } }
+    if !s.player {
+        if out.count == 0 { return out }
+        while out.count > 1 && widgets_w(s, out.count) + 40.0 > most { out.count -= 1 }
+        out.cols = out.count
+        out.from = 20.0
+        out.w = widgets_w(s, out.count) + 40.0
+        out.h = NUMBERS_H
+        out.round = NUMBERS_H / 2.0
+        return out
+    }
+    let player = out.words_x + WORDS_LEAST + 12.0 + 3.0 * BUTTON
+    out.col_w = SYMBOL + NEAR + widest + LONGER
+    let right: f64 = PAD
+    while out.count > 0 {
+        out.cols = if out.count > 3 { 2 } else { 1 }
+        right = 20.0 + 20.0 + out.cols.to_f64() * (out.col_w + 14.0) - 14.0 + PAD
+        if player + right <= most { break }
+        out.count -= 1
+        right = PAD
+    }
+    out.w = std.num.min(std.num.max(std.num.min(over, BAR_MOST), player + right), most)
+    out.h = PLAYER_H
+    out.round = 32.0
+    let end = out.w - right
+    // An arrow ends on the line, not the empty room around it.
+    out.play_x = end - 3.0 * BUTTON + 8.0
+    out.words_w = out.play_x - 8.0 - out.words_x
+    out.time_w = end - out.words_x
+    out.line_x = end + 20.0
+    out.from = end + 40.0
+    out
+}
+
+/// The symbol of a widget and its number, or none if it is off or finds no room.
+pub fn Layout.widget(l: Layout, i: u64) -> Option<(Box, Box)> {
+    if i >= 6 || l.shape.wide[i] <= 0.0 { return .None }
+    let x = l.bar.from
+    let seen: u64 = 0
+    for j in 0..i { if l.shape.wide[j] > 0.0 { x += SYMBOLS[j] + NEAR + l.shape.wide[j] + BETWEEN; seen += 1 } }
+    if seen >= l.bar.count { return .None }
+    let w = l.shape.wide[i] + LONGER
+    if !l.shape.player { return .Some((Box { x, y: l.bar.h / 2.0 - 9.0, w: SYMBOLS[i], h: 18.0 }, Box { x: x + SYMBOLS[i] + NEAR, y: l.bar.h / 2.0 - 8.0, w, h: 16.0 })) }
+    // One column is filled before the next.
+    let rows = (l.bar.count + l.bar.cols - 1) / l.bar.cols
+    let left = l.bar.from + (seen / rows).to_f64() * (l.bar.col_w + 14.0)
+    let mid = l.bar.h / 2.0 + ((seen % rows).to_f64() - (rows - 1).to_f64() / 2.0) * LINE
+    .Some((Box { x: left, y: mid - 9.0, w: SYMBOL, h: 18.0 }, Box { x: left + SYMBOL + NEAR, y: mid - 8.0, w, h: 16.0 }))
+}
+
+/// Back, play and on, counted from the corner of the pane.
+pub fn Layout.control(l: Layout, i: u64) -> Box { Box { x: l.bar.play_x + i.to_f64() * BUTTON, y: 16.0, w: BUTTON, h: 36.0 } }
+/// The button under a place, counted from the corner of both panes.
+pub fn Layout.control_at(l: Layout, x: f64, y: f64) -> Option<u64> {
+    if !l.shape.player { return .None }
+    for i in 0u64..3 { let c = l.control(i); if x >= l.bar.x + c.x && x < l.bar.x + c.x + c.w && y >= l.bar.y + c.y && y < l.bar.y + c.y + c.h { return .Some(i) } }
+    .None
+}
+/// Whether a place lies in the lower pane.
+pub fn Layout.in_bar(l: Layout, x: f64, y: f64) -> bool { l.bar.h > 0.0 && x >= l.bar.x && x < l.bar.x + l.bar.w && y >= l.bar.y && y < l.bar.y + l.bar.h }
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+/// 187000 ms is "3:07".
+pub fn time_text(ms: u64) -> str {
+    let s = ms / 1000
+    if s >= 3600 { "${s / 3600}:${two(s / 60 % 60)}:${two(s % 60)}" } else { "${s / 60}:${two(s % 60)}" }
+}
+
+// What the numbers say.
+
+/// How busy the cores were between two looks, in percent. macOS counts in 32 bits and begins again.
+pub fn busy(before: (u64, u64), after: (u64, u64)) -> Option<u64> {
+    if after.1 <= before.1 || after.0 < before.0 { return .None }
+    .Some(std.num.min(((after.0 - before.0) * 100 + (after.1 - before.1) / 2) / (after.1 - before.1), 100))
+}
+
+/// A number with one place behind the point, from tenths.
+priv fn tenths(n: u64) -> str { "${n / 10}.${n % 10}" }
+/// Memory counts in 1024, as in Activity Monitor.
+pub fn memory_text(bytes: u64) -> str {
+    let n = (bytes / 1048576 * 10 + 512) / 1024
+    if n >= 1000 { "${(n + 5) / 10} GB" } else { "${tenths(n)} GB" }
+}
+/// Disks count in 1000, as in Finder.
+pub fn disk_text(bytes: u64) -> str {
+    let gb = (bytes + 500_000_000) / 1_000_000_000
+    if gb >= 1000 { "${tenths((bytes + 50_000_000_000) / 100_000_000_000)} TB" } else { "$gb GB" }
+}
+pub fn rate_text(bytes: u64) -> str {
+    let kb = (bytes + 500) / 1000
+    if kb < 1000 { return "$kb KB/s" }
+    let n = (bytes + 50_000) / 100_000
+    if n >= 1000 { "${(n + 5) / 10} MB/s" } else { "${tenths(n)} MB/s" }
+}
+
+pub fn battery_symbol(percent: u64, power: bool) -> str {
+    if power { return "battery.100percent.bolt" }
+    if percent >= 88 { "battery.100percent" } else if percent >= 63 { "battery.75percent" } else if percent >= 38 { "battery.50percent" } else if percent >= 13 { "battery.25percent" } else { "battery.0percent" }
+}
+
+/// How bad a number is, which gives its color.
+@derive(Copy, Eq) pub enum Alarm { No, Warning, Critical }
+pub fn battery_alarm(percent: u64, power: bool) -> Alarm { if power || percent > 20 { .No } else if percent > 10 { .Warning } else { .Critical } }
+/// By how hard macOS has to look for memory, never by how much is used: a full memory can be fine.
+pub fn memory_alarm(pressure: u64) -> Alarm { if pressure >= 4 { .Critical } else if pressure >= 2 { .Warning } else { .No } }
+/// One short peak is no news. `now` and `before` are two looks in a row, `was` is whether it is colored already.
+pub fn cpu_is_hot(now: u64, before: u64, was: bool) -> bool { if was { now >= 75 } else { now >= 85 && before >= 85 } }

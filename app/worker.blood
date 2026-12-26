@@ -1,0 +1,210 @@
+/// Two threads that keep everything ready: one knows the windows, the other takes pictures of them. Nothing in
+/// the main thread ever waits for them.
+namespace aorta
+
+// What a thread is started with.
+const W_MAIN: u64 = 0
+const W_OWN: u64 = 1
+
+/// Starts a thread with its own mail, and gives that mail.
+pub fn start_worker(call: u64, main: u64) -> u64 needs { mac.Mac, std.Unsafe } {
+    let own = mac.new_mail(false)
+    let w = mac.Mac.calloc(2, 8)
+    mac.poke(w, W_MAIN, main)
+    mac.poke(w, W_OWN, own)
+    let _ = mac.thread(call, w)
+    own
+}
+
+/// How long an app may take to answer one question.
+const PATIENCE: f64 = 0.25
+
+struct Known { pid: i32, watched: bool, watcher: mac.Obj, iconed: bool }
+
+@c_fn("aorta_worker")
+pub fn worker_run(w: u64) -> u64 {
+    provide { std.Unsafe } { provide { mac.Mac, Own } {
+        mac.be_quiet()
+        mac.pooled() { mac.set_patience(PATIENCE) }
+        let main = mac.peek(w, W_MAIN)
+        let own = mac.peek(w, W_OWN)
+        let asker = core.Asker.new()
+        let known: Vec<Known> = []
+        mac.pooled() { programs(mut known, mut asker, main); look(mut known, mut asker, 0, main, own); tell_order(main); tell_front(main); let _ = mac.post(main, note(READY, 0, 0)) }
+        while true {
+            let now = mac.now()
+            let ns = if asker.next() is .Some(at) { if at > now { at - now } else { 1_000_000 } } else { 60_000_000_000 }
+            mac.wait_for(own, ns)
+            let pool = mac.Mac.pool_push()
+            // Apps tell the same thing several times, so all notes are read first.
+            let all = false
+            let news = false
+            let front = false
+            let disk = false
+            let one: Vec<i32> = []
+            // A moment for the rest of the same news.
+            let _ = mac.Mac.sleep_us(10_000)
+            while mac.take(own) is .Some(n) {
+                if n.kind == LOOK_AT_ALL { all = true }
+                if n.kind == PROGRAMS_CHANGED { news = true }
+                if n.kind == WHO_IS_IN_FRONT { front = true }
+                if n.kind == LOOK_AT_DISK { disk = true }
+                if n.kind == LOOK_AT { front = true; if !one.contains(n.a.to_i32()) { one.push(n.a.to_i32()) } }
+            }
+            // Where the user is counts first, before anything that may take longer.
+            if front { tell_front(main) }
+            if news { programs(mut known, mut asker, main) }
+            if disk { mac.pooled() { let _ = mac.post(main, note(DISK_IS, mac.disk_free(), 0)) } }
+            let late = if asker.next() is .Some(at) { at <= mac.now() } else { false }
+            if all || news || late { look(mut known, mut asker, 0, main, own) } else { for pid in one { look(mut known, mut asker, pid, main, own) } }
+            if front { tell_front(main) }
+            mac.Mac.pool_pop(pool)
+        }
+    } }
+    0
+}
+
+/// The address of an object for the main thread, which releases it.
+fn kept(o: mac.Obj) -> u64 needs { mac.Mac } { if o.is_nil() { 0 } else { mac.Mac.retain(o).address() } }
+
+/// Which apps run, without helpers that have no place in the Dock.
+priv fn programs(mut known: Vec<Known>, mut asker: core.Asker, main: u64) needs { mac.Mac, std.Unsafe } {
+    let list = mac.Mac.running(mac.Mac.workspace(mac.Mac.workspace_class()))
+    let now: Vec<i32> = []
+    for i in 0..mac.Mac.count(list) {
+        let app = mac.Mac.at(list, i)
+        let pid = mac.Mac.pid_of(app)
+        if pid <= 0 || pid == mac.Mac.pid() || mac.Mac.policy(app) != 0 { continue }
+        now.push(pid)
+        let name = mac.or_nil(mac.Mac.name_of(app))
+        let bundle = mac.or_nil(mac.Mac.bundle_of(app))
+        let _ = mac.post(main, mac.Note { kind: PROGRAM, a: pid.to_u64(), b: kept(name), c: kept(bundle), ..mac.EMPTY })
+        if !known.any({ k => k.pid == pid }) { known.push(Known { pid, watched: false, watcher: mac.NIL, iconed: false }) }
+        for k in mut known { if k.pid == pid && !k.iconed {
+            k.iconed = true
+            let image = mac.icon_of(app, (core.LARGEST * 2.0).to_u64())
+            if !image.is_nil() { let _ = mac.post(main, note(ICON, pid.to_u64(), image.address())) }
+        } }
+    }
+    let _ = mac.post(main, note(PROGRAMS, 0, 0))
+    let left: Vec<Known> = []
+    for k in known {
+        if now.contains(k.pid) { left.push(Known { pid: k.pid, watched: k.watched, watcher: k.watcher, iconed: k.iconed }); continue }
+        asker.ended(k.pid)
+        // The watcher stays in memory: its notes may still be on the way. It is a few bytes for each app that ended.
+    }
+    known = left
+}
+
+/// Asks one app about its windows, or with `only` 0 all of them.
+priv fn look(mut known: Vec<Known>, mut asker: core.Asker, only: i32, main: u64, own: u64) needs { mac.Mac, Own, std.Unsafe } {
+    let pids: Vec<i32> = []
+    for k in known { if only == 0 || k.pid == only { pids.push(k.pid) } }
+    let seen: Vec<core.Seen> = []
+    let spaces = mac.spaces()
+    for s in mac.window_server(mac.ALL_SPACES) {
+        // Only for windows that may count, because each question costs a little.
+        let on_space = s.on_screen || s.layer == 0 && pids.contains(s.pid) && mac.on_some_space(spaces, s.id)
+        seen.push(core.Seen { id: s.id, pid: s.pid, layer: s.layer, alpha: s.alpha, w: s.frame.w, h: s.frame.h, on_screen: s.on_screen, on_space, title: s.title.clone() })
+    }
+    asker.round(pids, seen, mac.now(), { pid => ask(pid) }, { (pid: i32, windows: Vec<core.Window>) -> () => tell(main, pid, windows) })
+    // An app that answers can also say when something changes. A silent one is tried again later.
+    for k in mut known {
+        if k.watched || !pids.contains(k.pid) || asker.is_silent(k.pid) { continue }
+        k.watched = watch(k.pid, own)
+    }
+}
+
+priv fn ask(pid: i32) -> core.Reply needs { mac.Mac, std.Unsafe } {
+    let answer: core.Answer = .Nothing
+    if mac.ask_app(pid) is .Some(said) {
+        let told: Vec<core.Told> = []
+        for s in said { told.push(core.Told { id: s.id, title: s.title.clone(), normal: s.normal, minimized: s.minimized }) }
+        answer = .Windows(told)
+    }
+    core.Reply { answer, at: mac.now() }
+}
+
+priv fn tell(main: u64, pid: i32, windows: Vec<core.Window>) needs { mac.Mac, std.Unsafe } {
+    for w in windows {
+        let place: u64 = match w.place { .Here => 0, .Elsewhere => 1, .Minimized => 2 }
+        let _ = mac.post(main, mac.Note { kind: WINDOW, a: pid.to_u64(), b: w.id.to_u64(), c: mac.Mac.retain(mac.ns(w.title)).address(), d: w.w.to_u64(), e: w.h.to_u64(), f: place, g: 0 })
+    }
+    let _ = mac.post(main, note(WINDOWS, pid.to_u64(), 0))
+}
+
+priv fn tell_front(main: u64) needs { mac.Mac, std.Unsafe } {
+    let at = mac.now()
+    let pid = mac.front_app()
+    if pid <= 0 || pid == mac.Mac.pid() { return }
+    let _ = mac.post(main, mac.Note { kind: FOCUS, a: pid.to_u64(), b: mac.focused_in(pid).to_u64(), c: at, ..mac.EMPTY })
+}
+
+/// macOS keeps no list of what was used last, so the order at the start is what lies on top.
+priv fn tell_order(main: u64) needs { mac.Mac, std.Unsafe } {
+    let list = mac.window_server(mac.ON_SCREEN)
+    for i in 0..list.len() { let _ = mac.post(main, note(ORDER, list[list.len() - 1 - i].id.to_u64(), 0)) }
+}
+
+/// Asks an app to tell about changes. Its news arrive on the main thread, which only passes them on.
+priv fn watch(pid: i32, own: u64) -> bool needs { mac.Mac, Own, std.Unsafe } {
+    let raw: u64 = 0
+    if mac.Mac.watch(pid, Own.on_news().raw(), mut raw) != 0 || raw == 0 { return false }
+    let watcher = mac.obj(raw)
+    let about = mac.Mac.calloc(2, 8)
+    mac.poke(about, 0, own)
+    mac.poke(about, 1, pid.to_u64())
+    let app = mac.app_element(pid)
+    let ok = false
+    for name in ["AXFocusedWindowChanged", "AXWindowCreated", "AXWindowMiniaturized", "AXWindowDeminiaturized"] {
+        if mac.Mac.watch_for(watcher, app, mac.ns(name), about) == 0 { ok = true }
+    }
+    if ok { mac.Mac.add_source(mac.Mac.main_loop(), mac.Mac.watch_source(watcher), mac.Mac.common_modes().read()) } else { mac.Mac.release(watcher); mac.Mac.free(about) }
+    ok
+}
+
+@c_fn("aorta_app_news")
+pub fn app_news(_watcher: mac.Obj, _element: mac.Obj, _name: mac.Obj, about: u64) {
+    provide { std.Unsafe } { provide { mac.Mac } { let _ = mac.post(mac.peek(about, 0), note(LOOK_AT, mac.peek(about, 1), 0)) } }
+}
+
+/// Pictures, one at a time, and only of windows that someone asked for.
+@c_fn("aorta_pictures")
+pub fn pictures_run(w: u64) -> u64 {
+    provide { std.Unsafe } { provide { mac.Mac } {
+        mac.be_quiet()
+        let main = mac.peek(w, W_MAIN)
+        let own = mac.peek(w, W_OWN)
+        while true {
+            mac.wait_for(own, 3_600_000_000_000)
+            let wanted: Vec<u32> = []
+            let w: f64 = 0.0
+            let h: f64 = 0.0
+            while mac.take(own) is .Some(n) { w = n.b.to_f64(); h = n.c.to_f64(); if !wanted.contains(n.a.to_u32()) { wanted.push(n.a.to_u32()) } }
+            if wanted.is_empty() || !mac.Mac.may_capture() { continue }
+            mac.pooled() {
+                if mac.what_to_capture() is .Some(content) {
+                    for id in wanted { mac.pooled() {
+                        if mac.picture_of(content, id, w, h) is .Some(image) { let _ = mac.post(main, note(PICTURE, id.to_u64(), image.address())) }
+                    } }
+                    mac.Mac.release(content)
+                }
+            }
+        }
+    } }
+    0
+}
+
+/// Goes to a window, on a queue of its own: an app that hangs holds up only the next switch.
+@c_fn("aorta_go")
+pub fn go_there(where_: u64) {
+    provide { std.Unsafe } { provide { mac.Mac } { mac.pooled() {
+        let pid = ((where_ >> 32) & 0xfff_ffff).to_i32()
+        let id = (where_ & 0xffff_ffff).to_u32()
+        match where_ >> 60 {
+            TO_CLOSE => mac.press_button(pid, id, "AXCloseButton")
+            TO_SHRINK => mac.press_button(pid, id, "AXMinimizeButton")
+            _ => mac.go_to(pid, id)
+        }
+     } } }
+}

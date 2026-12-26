@@ -1,0 +1,158 @@
+/// The internet, the Keychain, and a browser that comes back to us.
+namespace mac
+
+/// These classes have moved from one library to another between versions of macOS, so they are found by name.
+priv fn by_name(name: str) -> Obj needs { Mac } { or_nil(Mac.class_by_name(ns(name))) }
+
+/// Asks a server and waits, so never on the main thread. Gives the status and what came, to be released. None without a connection.
+pub fn fetch(method: str, address: str, key: str, form: str) -> Option<(u64, Obj)> needs { Mac, std.Unsafe } {
+    let .Some(url) = Mac.url(Mac.url_class(), ns(address)) else { return .None }
+    let ask = Mac.autorelease(Mac.init_request(Mac.alloc(by_name("NSMutableURLRequest")), url, 1, 10.0))
+    Mac.set_method(ask, ns(method))
+    if !key.is_empty() { Mac.set_header(ask, ns("Bearer $key"), ns("Authorization")) }
+    if !form.is_empty() { Mac.set_header(ask, ns("application/x-www-form-urlencoded"), ns("Content-Type")) }
+    if method != "GET" { Mac.set_body(ask, Mac.bytes_of(ns(form), 4)) }
+    // Keeps nothing on the disk.
+    let session = Mac.new_session(by_name("NSURLSession"), Mac.passing(by_name("NSURLSessionConfiguration")))
+    let got = asked(12_000_000_000, Mac.on_reply().raw(), lasting(c"v32@?0@8@16@24")) { done => Mac.resume(Mac.task_for(session, ask, done)) }
+    Mac.end_session(session)
+    let .Ok(both) = got else { return .None }
+    let pair = Obj { raw: both.0.raw }
+    if pair.raw == 0 { return .None }
+    let status = Mac.status(Mac.at(pair, 0)).to_u64()
+    let data = Mac.retain(Mac.at(pair, 1))
+    Mac.release(pair)
+    .Some((status, data))
+}
+
+@c_fn("aorta_mac_reply")
+pub fn replied(block: u64, data: Option<Obj>, reply: Option<Obj>, error: Option<Obj>) { provide { std.Unsafe } { provide { Mac } {
+    if or_nil(data).raw == 0 || or_nil(reply).raw == 0 { keep(block, NIL, or_nil(error)); return }
+    let both = Mac.new(Mac.array_class())
+    Mac.add(both, or_nil(reply))
+    Mac.add(both, or_nil(data))
+    keep(block, both, NIL)
+    Mac.release(both)
+} } }
+
+/// What a server sent as JSON, if it is an object.
+pub fn json_of(data: Obj) -> Obj needs { Mac } {
+    let it = or_nil(Mac.json(Mac.json_class(), data, 0, 0))
+    if it.raw != 0 && Mac.type_of(it) == Mac.map_type() { it } else { NIL }
+}
+/// The part of a JSON object under a name, or nil. `null` counts as nil.
+pub fn part_of(o: Obj, name: str) -> Obj needs { Mac } {
+    if o.raw == 0 || Mac.type_of(o) != Mac.map_type() { return NIL }
+    let it = or_nil(Mac.get(o, ns(name)))
+    if it.raw == 0 || Mac.type_of(it) == Mac.null_type() { NIL } else { it }
+}
+pub fn text_in(o: Obj, name: str) -> str needs { Mac, std.Unsafe } { let it = part_of(o, name); if it.raw == 0 || Mac.type_of(it) != Mac.text_type() { "" } else { long_text_of(it) } }
+pub fn count_in(o: Obj, name: str) -> i64 needs { Mac } { let it = part_of(o, name); if it.raw == 0 || Mac.type_of(it) != Mac.number_type() && Mac.type_of(it) != Mac.yes_no_type() { 0 } else { Mac.whole(it) } }
+/// The objects of a JSON list.
+pub fn list_in(o: Obj, name: str) -> Vec<Obj> needs { Mac } {
+    let it = part_of(o, name)
+    let out: Vec<Obj> = []
+    if it.raw != 0 && Mac.type_of(it) == Mac.list_type() { for i in 0..Mac.count(it) { out.push(Mac.at(it, i)) } }
+    out
+}
+pub fn file_data(path: str) -> Obj needs { Mac } { or_nil(Mac.file_bytes(Mac.data_class(), ns(path))) }
+pub fn home() -> str needs { Mac, std.Unsafe } { text_of(Mac.home()) }
+
+/// A picture from its file, `size` pixels in square, to be released.
+pub fn picture_in(data: Obj, size: u64) -> Obj needs { Mac, std.Unsafe } {
+    let whole = Mac.init_image(Mac.alloc(Mac.image_class()), data) ?? NIL
+    if whole.raw == 0 { return NIL }
+    let s = size.to_f64()
+    let near = Rect { x: 0.0, y: 0.0, w: s, h: s }
+    let image = or_nil(Mac.cg_image(whole, mut near, 0, 0))
+    let out = if image.raw == 0 { NIL } else { drawn(size, size) { c => Mac.draw_image(c, Rect { x: 0.0, y: 0.0, w: s, h: s }, image) } }
+    Mac.release(whole)
+    out
+}
+
+// The Keychain keeps one text for us.
+priv fn place_in_keychain() -> Obj needs { Mac, std.Unsafe } {
+    let d = Mac.autorelease(Mac.new(Mac.dictionary_class()))
+    Mac.put(d, Mac.sec_password().read(), Mac.sec_class().read())
+    Mac.put(d, ns("dev.aorta.switcher.spotify"), Mac.sec_service().read())
+    d
+}
+pub fn drop_secret() needs { Mac, std.Unsafe } { let _ = Mac.sec_delete(place_in_keychain()) }
+pub fn keep_secret(text: str) -> bool needs { Mac, std.Unsafe } {
+    drop_secret()
+    let d = place_in_keychain()
+    Mac.put(d, or_nil(Mac.bytes_of(ns(text), 4)), Mac.sec_data().read())
+    Mac.sec_add(d, 0) == 0
+}
+pub fn secret() -> str needs { Mac, std.Unsafe } {
+    let d = place_in_keychain()
+    Mac.put(d, Mac.yes_number(Mac.number_class(), true), Mac.sec_give().read())
+    let out: u64 = 0
+    if Mac.sec_find(d, mut out) != 0 || out == 0 { return "" }
+    let text = Mac.autorelease(Mac.string_from(Mac.alloc(Mac.string_class()), Obj { raw: out }, 4) ?? ns(""))
+    Mac.release(Obj { raw: out })
+    long_text_of(text)
+}
+
+/// 64 letters that nobody can guess.
+pub fn random_text() -> str needs { Mac } {
+    let bytes: [u8; 32] = [0; 32]
+    Mac.random(mut bytes, 32)
+    let out = ""
+    for b in bytes { let n = b.to_u64(); out = "$out${"0123456789abcdef"[n / 16..n / 16 + 1]}${"0123456789abcdef"[n % 16..n % 16 + 1]}" }
+    out
+}
+pub fn sha256(text: str) -> [u8; 32] needs { Mac } { let out: [u8; 32] = [0; 32]; let _ = Mac.sha256(text, text.len().to_u32(), mut out); out }
+
+/// Opens an address in the user's browser.
+pub fn browse(address: str) needs { Mac } { if Mac.url(Mac.url_class(), ns(address)) is .Some(u) { let _ = Mac.open_url(Mac.workspace(Mac.workspace_class()), u) } }
+
+pub fn runs(bundle: str) -> bool needs { Mac } { Mac.count(Mac.running_of(Mac.running_class(), ns(bundle))) > 0 }
+/// Opens an app behind the others. False if this Mac has none of that name.
+pub fn start(bundle: str) -> bool needs { Mac } {
+    let all = Mac.workspace(Mac.workspace_class())
+    let .Some(u) = Mac.app_url(all, ns(bundle)) else { return false }
+    let how = Mac.opening(Mac.opening_class())
+    Mac.set_activates(how, false)
+    Mac.open_app(all, u, how, .None)
+    true
+}
+
+/// Listens on a port of this Mac only, for at most `seconds`, and gives the first lines of requests to `hear` until it says true.
+/// Every request gets `says` as its page. False if the time is over or the port is taken.
+pub fn wait_for_visit(port: u16, seconds: u64, says: str, hear: str -> bool) -> bool needs { Mac, std.Unsafe } {
+    let door = Mac.socket(2, 1, 0)
+    if door < 0 { return false }
+    let on = Mac.calloc(4, 8)
+    poke(on, 0, 1)
+    let _ = Mac.set_socket(door, 0xffff, 4, on, 4)
+    // sockaddr_in: length 16, family 2, the port with its high byte first, and 127.0.0.1.
+    poke(on, 1, 16 | 2 << 8 | (port.to_u64() >> 8) << 16 | (port.to_u64() & 255) << 24 | 0x0100_007f << 32)
+    let heard = false
+    if Mac.bind(door, on + 8, 16) == 0 && Mac.listen_on(door, 4) == 0 {
+        let end = now() + seconds * 1_000_000_000
+        while !heard && now() < end {
+            // pollfd: which one, and that something can be read.
+            poke(on, 3, (door.to_u64() & 0xffff_ffff) | 1 << 32)
+            if Mac.poll(on + 24, 1, 1000) <= 0 { continue }
+            let one = Mac.accept(door, 0, 0)
+            if one < 0 { continue }
+            poke(on, 3, (one.to_u64() & 0xffff_ffff) | 1 << 32)
+            // Something may connect and say nothing.
+            if Mac.poll(on + 24, 1, 2000) > 0 {
+                let room = Mac.calloc(8192, 1)
+                let _ = Mac.read_from(one, room, 8190)
+                let lines = text_at(room, 8190).lines()
+                Mac.free(room)
+                if !lines.is_empty() { heard = hear(lines[0]) }
+                let page = "<!doctype html><meta charset=utf-8><title>Aorta</title><body style='font:17px -apple-system;display:grid;place-items:center;height:90vh;background:#1f1f1f;color:#fff'>$says"
+                let all = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: ${page.len()}\r\n\r\n$page"
+                let _ = Mac.write_to(one, all, all.len())
+            }
+            let _ = Mac.close_file(one)
+        }
+    }
+    let _ = Mac.close_file(door)
+    Mac.free(on)
+    heard
+}

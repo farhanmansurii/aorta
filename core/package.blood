@@ -1,0 +1,2 @@
+/// Everything in Aorta that needs no Mac.
+Package { name: "core", caps: [] }

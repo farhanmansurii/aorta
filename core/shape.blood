@@ -1,0 +1,25 @@
+/// How a value travels between us and macOS, from the short text that Objective-C keeps for each value.
+/// w a word of 8 bytes, d, f, B, i, s, R a rectangle, P a point or a size, T a time, v nothing.
+/// tools/messages.py writes the same letters from our own declarations. (After clottr.)
+namespace core
+
+pub fn shape_of(text: str) -> str {
+    let at: u64 = 0
+    while at < text.len() && "rnNoORVA".contains(text[at..at + 1]) { at += 1 }
+    let t = text[at..text.len()]
+    if t.is_empty() { return "?" }
+    if t.starts_with("{CGRect") { return "R" }
+    if t.contains("value=q") || t.starts_with("{?=qiIq}") || t.starts_with("{CMTime") { return "T" }
+    if t.starts_with("{CGPoint") || t.starts_with("{CGSize") { return "P" }
+    let first = t[0..1]
+    if "qQlL@#:^*".contains(first) { return "w" }
+    if "BcC".contains(first) { return "B" }
+    if "iI".contains(first) { return "i" }
+    if "sS".contains(first) { return "s" }
+    first.clone()
+}
+
+/// `real` is what macOS has, `ours` what we declared. A result that nobody reads may be declared as nothing.
+pub fn shapes_fit(real: str, ours: str) -> bool {
+    real == ours || (ours.starts_with("v") && real.len() == ours.len() && !real.is_empty() && real[1..real.len()] == ours[1..ours.len()])
+}

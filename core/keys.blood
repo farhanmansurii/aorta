@@ -1,0 +1,122 @@
+/// What the keyboard filter does with each key. It runs for every key press on the Mac, so it only looks at
+/// numbers and takes no memory.
+namespace core
+
+@derive(Copy, Eq) pub enum Key { Tab, Back, Left, Right, Up, Down, Escape, Return, Digit(u64), Quit, Close, Minimize, Hide, Find, View, Before, Play, Next, Other }
+
+/// What the main thread is told. `back` is Shift.
+@derive(Copy, Eq) pub enum Note { Nothing, Press { key: Key, back: bool }, Release, Cancel }
+
+pub const COMMAND: u64 = 0x10_0000
+pub const SHIFT: u64 = 0x2_0000
+pub const CONTROL: u64 = 0x4_0000
+pub const OPTION: u64 = 0x8_0000
+
+/// Keys by their place on the keyboard. Letters follow the American layout until S8.4 is done.
+pub fn key_of(code: u64) -> Key {
+    match code {
+        48 => .Tab, 50 => .Back, 10 => .Back
+        123 => .Left, 124 => .Right, 125 => .Down, 126 => .Up
+        53 => .Escape, 36 => .Return, 76 => .Return
+        18 => .Digit(1), 19 => .Digit(2), 20 => .Digit(3), 21 => .Digit(4), 23 => .Digit(5)
+        22 => .Digit(6), 26 => .Digit(7), 28 => .Digit(8), 25 => .Digit(9)
+        12 => .Quit, 13 => .Close, 46 => .Minimize, 4 => .Hide, 3 => .Find
+        9 => .View, 43 => .Before, 11 => .Before, 49 => .Play, 35 => .Play, 47 => .Next, 45 => .Next
+        _ => .Other
+    }
+}
+
+/// The letter on a key, from a = 0.
+pub fn letter_of(code: u64) -> Option<u64> {
+    let codes: [u64] = [0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6]
+    for i in 0..codes.len() { if codes[i] == code { return .Some(i) } }
+    .None
+}
+/// The right Cmd alone, as macOS tells it apart from the left one.
+priv const RIGHT_COMMAND: u64 = 0x10
+priv const LEFT_COMMAND: u64 = 0x8
+
+/// The filter's own memory: whether the keys are ours, and whether a search goes on without Cmd.
+/// `low` and `high` have a bit for each key that was swallowed on its way down: its way up must not show either.
+@derive(Copy, Eq) pub struct Grip { held: bool, finding: bool, low: u64, high: u64 }
+@derive(Copy, Eq) pub struct Verdict { eat: bool, note: Note }
+
+pub const FREE: Grip = Grip { held: false, finding: false, low: 0, high: 0 }
+
+/// The keys are not ours any more, but what was swallowed stays known.
+priv fn free(mut g: Grip) { g.held = false; g.finding = false }
+priv const PASS: Verdict = Verdict { eat: false, note: .Nothing }
+
+/// A key went down. `closed` says that the panel is gone already, for example after a number.
+/// `again` says that the key is held and macOS repeats it: then its way up belongs to whoever saw its first way down.
+/// `finds` turns the search on.
+pub fn Grip.press(mut g: Grip, code: u64, flags: u64, again: bool, closed: bool, finds: bool) -> Verdict {
+    let v = decide(mut g, code, flags, closed, finds)
+    if again {
+        // A number that is still held after it closed the panel must not type into the window it went to.
+        let ours = code < 128 && (if code < 64 { g.low } else { g.high }) & 1u64 << (code % 64).to_u32() != 0
+        // A song is not skipped twice because a finger stayed on its key.
+        let key = key_of(code)
+        return Verdict { eat: v.eat || ours, note: if key == .Before || key == .Play || key == .Next { .Nothing } else { v.note } }
+    }
+    // A key that passes now must also pass on its way up, whatever was swallowed before.
+    let _ = g.lift(code)
+    if v.eat && code < 128 { if code < 64 { g.low = g.low | 1u64 << code.to_u32() } else { g.high = g.high | 1u64 << (code - 64).to_u32() } }
+    v
+}
+
+/// The right Cmd and a letter go to an app. `letters` has a bit for each letter that some app begins with. All others
+/// stay ordinary shortcuts.
+pub fn Grip.jump(mut g: Grip, code: u64, flags: u64, letters: u64) -> Option<u64> {
+    if g.held || flags & COMMAND == 0 || flags & RIGHT_COMMAND == 0 || flags & LEFT_COMMAND != 0 || flags & (CONTROL | OPTION | SHIFT) != 0 { return .None }
+    let .Some(n) = letter_of(code) else { return .None }
+    if letters & 1u64 << n.to_u32() == 0 { return .None }
+    g.low = g.low | 1u64 << code.to_u32()
+    .Some(n)
+}
+
+/// A key went up. An app that saw it go down has to see this too, and no other app may.
+pub fn Grip.lift(mut g: Grip, code: u64) -> bool {
+    if code >= 128 { return false }
+    let bit = 1u64 << (code % 64).to_u32()
+    let ours = if code < 64 { g.low & bit != 0 } else { g.high & bit != 0 }
+    if code < 64 { g.low = g.low & ~bit } else { g.high = g.high & ~bit }
+    ours
+}
+
+priv fn decide(mut g: Grip, code: u64, flags: u64, closed: bool, finds: bool) -> Verdict {
+    if closed { free(mut g) }
+    let key = key_of(code)
+    let back = flags & SHIFT != 0
+    if !g.held {
+        if key != .Tab || flags & COMMAND == 0 || flags & (CONTROL | OPTION) != 0 { return PASS }
+        g.held = true
+        return Verdict { eat: true, note: .Press { key, back } }
+    }
+    if flags & COMMAND == 0 && !g.finding {
+        // Cmd went up and nobody told us. This key belongs to the app in front.
+        free(mut g)
+        return Verdict { eat: false, note: .Release }
+    }
+    if key == .Escape {
+        // Back from the search to the list, or out if nothing holds the list open.
+        if g.finding && flags & COMMAND != 0 { g.finding = false; return Verdict { eat: true, note: .Press { key, back } } }
+        free(mut g)
+        return Verdict { eat: true, note: .Cancel }
+    }
+    if key == .Return { free(mut g); return Verdict { eat: true, note: .Release } }
+    if key == .Find {
+        // While the search is off, F is swallowed and nobody hears of it. Or the panel would think that it searches.
+        if !finds { return Verdict { eat: true, note: .Nothing } }
+        g.finding = true
+    }
+    Verdict { eat: true, note: .Press { key, back } }
+}
+
+/// Cmd, Shift or another such key changed. Apps always see these, or a key would seem stuck.
+pub fn Grip.change(mut g: Grip, flags: u64, closed: bool) -> Verdict {
+    if closed { free(mut g) }
+    if !g.held || g.finding || flags & COMMAND != 0 { return PASS }
+    free(mut g)
+    Verdict { eat: false, note: .Release }
+}

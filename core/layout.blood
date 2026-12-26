@@ -1,0 +1,170 @@
+/// Where everything in the panel goes, in points from its upper left corner.
+namespace core
+
+@derive(Copy, Eq) pub struct Box { x: f64, y: f64, w: f64, h: f64 }
+
+/// The measures of one view. `edge` lies around all cells, `inset` around what is in one, `gap` between two. `title` and `rest`
+/// are the sizes of the letters, 0 for none, `text` the room for both, and `foot` the bar under all cells.
+/// `player` is whether music is in it, `wide` the room for the number of each widget, 0 for those that are off.
+/// In `cards` the small icon stands beside the words, under a preview. `low` lies under all cells, `round` is the radius of the
+/// corners, and with `once` only the chosen app has words.
+@derive(Copy, Eq) pub struct Shape { cell_w: f64, cell_h: f64, edge: f64, inset: f64, gap: f64, icon: f64, title: f64, rest: f64, text: f64, low: f64, round: f64, list: bool, cards: bool, once: bool, player: bool, wide: [f64; 6] }
+
+/// `lines` is how many lines of cells are visible at once. The cells lie in a pane of `w` by `h`, and the bar in its own under
+/// it. Both together take `all_w` by `all_h`, and the upper pane begins at `x`.
+@derive(Copy, Eq) pub struct Layout { cols: u64, lines: u64, w: f64, h: f64, x: f64, all_w: f64, all_h: f64, shape: Shape, bar: Bar }
+
+/// Between the words and an icon or a preview over them.
+const FAR: f64 = 7.0
+/// The largest icon there is, so that one picture of each app is enough.
+pub const LARGEST: f64 = 128.0
+/// Between the panel and the edge of the screen. The menu bar fits in.
+const MARGIN: f64 = 48.0
+/// Between the two panes.
+const APART: f64 = 12.0
+/// Many icons get smaller, as in macOS's switcher, but no smaller than this. Then they take another line.
+const SMALLEST: f64 = 64.0
+
+pub fn shape(s: Settings, player: bool, wide: [f64; 6]) -> Shape {
+    let k: f64 = if s.is("size", "small") { 2.0 / 3.0 } else if s.is("size", "large") { 4.0 / 3.0 } else { 1.0 }
+    let list = s.is("view", "list")
+    let inset = s.points("inset")
+    // A list without words would say nothing.
+    let title = if list || s.is("titles", "yes") { s.points("title") } else { 0.0 }
+    let rest = if title > 0.0 && s.is("subtitles", "yes") { s.points("subtitle") } else { 0.0 }
+    let text = ((title + rest) * 1.3 + 0.5).floor()
+    let icons = !list && !s.is("view", "windows")
+    // The other views have more small things near the edge.
+    let edge = if icons { s.points("padding") } else { (s.points("padding") * 2.0 / 3.0).floor() }
+    let round = if icons { s.points("corners") } else { std.num.min(s.points("corners"), 28.0) }
+    let out = Shape { cell_w: 0.0, cell_h: 0.0, edge, inset, gap: s.points("gap"), icon: 0.0, title, rest, text, low: edge, round, list, cards: s.is("view", "windows"), once: icons && text > 0.0 && s.is("names", "chosen"), player, wide }
+    if list {
+        // A row is never lower than what stands in it.
+        out.cell_h = std.num.max((s.points("row") * k).floor(), text + 6.0)
+        out.cell_w = (420.0f64 * k).floor()
+        out.icon = std.num.max(out.cell_h - 12.0, 16.0)
+        return out
+    }
+    if out.cards {
+        let w = (s.points("preview") * k).floor()
+        out.cell_w = w + 2.0 * inset
+        out.cell_h = (w * 0.625).floor() + 2.0 * inset + (if text > 0.0 { text + FAR } else { 0.0 })
+        out.icon = std.num.max(text - 2.0, 24.0)
+        return out
+    }
+    out.icon = LARGEST
+    sized(out, std.num.min((s.points("icon") * k).floor(), LARGEST))
+}
+
+/// The icon view with icons of another size. All around them goes along, but not the letters. With the settings as they come,
+/// every measure is that of macOS's own switcher, and a second line of words only makes it higher.
+priv fn sized(s: Shape, icon: f64) -> Shape {
+    let k = icon / s.icon
+    let out = s
+    out.icon = icon
+    out.edge = (s.edge * k).floor()
+    out.round = (s.round * k).floor()
+    out.cell_w = icon + s.inset
+    // Names side by side need room of their own.
+    if s.title > 0.0 && !s.once { out.cell_w = std.num.max(icon + s.inset * 3.5, (s.title * 8.6).floor()) }
+    out.cell_h = icon + (s.inset / 2.0).floor() + s.text
+    out.low = if s.text > 0.0 { std.num.max(out.edge - 14.0, 6.0) } else { out.edge + 3.0 }
+    out
+}
+
+pub fn layout(count: u64, screen_w: f64, screen_h: f64, asked: Shape) -> Layout {
+    let n = std.num.max(count, 1u64)
+    let s = asked
+    if !s.list && !s.cards {
+        let icon = ((screen_w * 0.9 - 2.0 * s.edge + s.gap) / n.to_f64() - s.gap - (s.cell_w - s.icon)).floor()
+        if icon < s.icon { s = sized(s, std.num.min(std.num.max(icon, SMALLEST), s.icon)) }
+    }
+    let most = if s.list { 1u64 } else { std.num.max(((screen_w * 0.9 - 2.0 * s.edge + s.gap) / (s.cell_w + s.gap)).to_u64(), 1u64) }
+    let around = s.edge + s.low
+    let foot = bar(s, 0.0, screen_w * 0.9).h
+    if foot > 0.0 { foot += APART }
+    let tall = std.num.max(((screen_h * 0.85 - around - foot + s.gap) / (s.cell_h + s.gap)).to_u64(), 1u64)
+    let need = (n + most - 1) / most
+    let lines = std.num.min(need, tall)
+    // Lines of the same length, instead of a full one and a short rest.
+    let cols = if need > tall { most } else { (n + lines - 1) / lines }
+    let w = cols.to_f64() * (s.cell_w + s.gap) - s.gap + 2.0 * s.edge
+    let h = lines.to_f64() * (s.cell_h + s.gap) - s.gap + around
+    s.round = std.num.min(s.round, (std.num.min(w, h) / 2.0).floor())
+    let b = bar(s, w, screen_w * 0.9)
+    let all_w = std.num.max(w, b.w)
+    b.x = ((all_w - b.w) / 2.0).floor()
+    b.y = h + APART
+    Layout { cols, lines, w, h, x: ((all_w - w) / 2.0).floor(), all_w, all_h: h + foot, shape: s, bar: b }
+}
+
+/// The lower left corner of the panel, counted from that of the screen.
+pub fn Layout.spot(l: Layout, screen_w: f64, screen_h: f64, where_: str) -> (f64, f64) {
+    let x = ((screen_w - l.all_w) / 2.0).floor()
+    // The cells stand in the middle, as in macOS's switcher, and the bar hangs under them. If it finds no room there, both do.
+    let y = ((screen_h - l.h) / 2.0).floor() - (l.all_h - l.h)
+    if y < MARGIN { y = ((screen_h - l.all_h) / 2.0).floor() }
+    if where_ == "top" { return (x, screen_h - l.all_h - MARGIN) }
+    if where_ == "bottom" { return (x, MARGIN) }
+    if where_ == "left" { return (std.num.min(MARGIN, x), y) }
+    if where_ == "right" { return (std.num.max(screen_w - l.all_w - MARGIN, x), y) }
+    (x, y)
+}
+
+pub fn Layout.slots(l: Layout) -> u64 { l.cols * l.lines }
+
+/// Counted from the corner of the upper pane.
+pub fn Layout.cell(l: Layout, slot: u64) -> Box {
+    Box { x: l.shape.edge + (slot % l.cols).to_f64() * (l.shape.cell_w + l.shape.gap), y: l.shape.edge + (slot / l.cols).to_f64() * (l.shape.cell_h + l.shape.gap), w: l.shape.cell_w, h: l.shape.cell_h }
+}
+
+/// The mark of the chosen slot, and its radius. Around an icon it is a plate, a little larger than what one sees of the icon.
+pub fn Layout.mark(l: Layout, slot: u64) -> (Box, f64) {
+    let c = l.cell(slot)
+    if l.shape.list || l.shape.cards { return (c, std.num.max(l.shape.round - l.shape.edge, 6.0)) }
+    let side = (l.shape.icon * 0.9375).round()
+    (Box { x: c.x + (c.w - side) / 2.0, y: c.y + (l.shape.inset / 2.0).floor() + (l.shape.icon - side) / 2.0, w: side, h: side }, l.shape.icon * 0.2656)
+}
+
+/// The room for words that only the chosen app has: wider than its icon, but not into the corners of the pane.
+pub fn Layout.said_at(l: Layout, slot: u64) -> Box {
+    let c = l.cell(slot)
+    let mid = c.x + c.w / 2.0
+    let half = std.num.min(std.num.min(l.shape.cell_w * 1.25, mid - l.shape.round * 0.45), l.w - mid - l.shape.round * 0.45).floor()
+    Box { x: mid - half, y: c.y + c.h - l.shape.text, w: 2.0 * half, h: l.shape.text }
+}
+
+/// Whether two slots touch: next to each other, or one above the other.
+pub fn Layout.beside(l: Layout, a: u64, b: u64) -> bool {
+    let low = std.num.min(a, b)
+    let high = std.num.max(a, b)
+    high - low == l.cols || (high - low == 1 && low / l.cols == high / l.cols)
+}
+
+/// The slot under a place, counted from the corner of both panes. The gap after a cell counts as the cell, so that the pointer never falls between two.
+pub fn Layout.slot_at(l: Layout, x: f64, y: f64) -> Option<u64> {
+    let left = l.x + l.shape.edge
+    let w = l.shape.cell_w + l.shape.gap
+    let h = l.shape.cell_h + l.shape.gap
+    if x < left || y < l.shape.edge || x >= left + l.cols.to_f64() * w - l.shape.gap || y >= l.shape.edge + l.lines.to_f64() * h - l.shape.gap { return .None }
+    .Some(((y - l.shape.edge) / h).to_u64() * l.cols + ((x - left) / w).to_u64())
+}
+
+/// The first visible line, so that row `at` shows. It moves no further than it must.
+pub fn Layout.scrolled(l: Layout, first: u64, at: u64) -> u64 {
+    let line = at / l.cols
+    if line < first { line } else if line >= first + l.lines { line + 1 - l.lines } else { first }
+}
+
+/// The room for the preview in a card.
+pub fn Shape.room(s: Shape) -> Box { Box { x: s.inset, y: s.inset, w: s.cell_w - 2.0 * s.inset, h: s.cell_h - 2.0 * s.inset - (if s.text > 0.0 { s.text + FAR } else { 0.0 }) } }
+
+/// A window of `w` by `h` inside `room`: its own shape, in the middle, never enlarged. Never thinner than two
+/// points, or very long windows would vanish.
+pub fn fit(w: f64, h: f64, room: Box) -> Box {
+    if w <= 0.0 || h <= 0.0 { return room }
+    let k = std.num.min(std.num.min(room.w / w, room.h / h), 1.0)
+    let fw = std.num.min(std.num.max(w * k, 2.0), room.w)
+    let fh = std.num.min(std.num.max(h * k, 2.0), room.h)
+    Box { x: room.x + (room.w - fw) / 2.0, y: room.y + (room.h - fh) / 2.0, w: fw, h: fh }
+}

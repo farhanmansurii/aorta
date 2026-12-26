@@ -1,0 +1,48 @@
+/// The kinds of notes between the threads. mac/mail.blood carries them.
+namespace aorta
+
+// To the main thread, from the keyboard filter: a = key note, b = when the key was sent if a test sent it,
+// c = when the filter got it.
+pub const PRESS: u64 = 1
+pub const RELEASE: u64 = 2
+pub const CANCEL: u64 = 3
+// To the main thread, from the worker.
+pub const PROGRAM: u64 = 10     // a = pid, b = name, c = bundle name (NSString)
+pub const PROGRAMS: u64 = 11    // all are told
+pub const WINDOW: u64 = 12      // a = pid, b = id, c = title (NSString), d, e = size, f = place
+pub const WINDOWS: u64 = 13     // a = pid, all of this app are told
+pub const FOCUS: u64 = 14       // a = pid, b = id, c = when it was asked
+pub const ICON: u64 = 15        // a = pid, b = image
+pub const ORDER: u64 = 16       // a = id, from back to front, at the start
+pub const READY: u64 = 17
+pub const PICTURE: u64 = 18     // a = id, b = image
+pub const SCREENS: u64 = 19
+pub const PLAYER: u64 = 20      // a = 1 if it plays, 2 if it ended, 3 if Spotify has nothing, b = title, c = who by, d = bundle name (NSString), e = cover, f = 1 from Spotify itself
+// To the main thread, from the menu and the filter.
+pub const CHOSEN: u64 = 21      // a = which item of the menu
+pub const COLORED: u64 = 22     // a = color
+pub const JUMP: u64 = 23        // a = letter
+pub const CHANGED: u64 = 24     // a = which control of the settings window
+pub const SPOTIFY_IS: u64 = 25  // a = 1 if signed in, b = what went wrong (NSString)
+pub const DISK_IS: u64 = 26     // a = how many bytes are free
+// To the thread that talks to Spotify. b = Client ID (NSString) for the first two.
+pub const SIGN_IN: u64 = 50
+pub const SIGNED: u64 = 51
+pub const SIGN_OUT: u64 = 52
+pub const SPOTIFY_LOOK: u64 = 53
+pub const SPOTIFY_DO: u64 = 54  // a = which button, b = 1 if it plays now
+// To the worker.
+pub const LOOK_AT_ALL: u64 = 30
+pub const LOOK_AT: u64 = 31     // a = pid
+pub const WHO_IS_IN_FRONT: u64 = 32
+pub const PROGRAMS_CHANGED: u64 = 33
+pub const LOOK_AT_DISK: u64 = 34
+// To the thread that takes pictures.
+pub const WANTED: u64 = 40      // a = id, b, c = room for it in pixels
+
+// What `aorta_go` does with a window, in the upper 4 bits.
+pub const TO_CLOSE: u64 = 1
+pub const TO_SHRINK: u64 = 2
+
+/// A note about one thing or two.
+pub fn note(kind: u64, a: u64, b: u64) -> mac.Note { mac.Note { kind, a, b, ..mac.EMPTY } }

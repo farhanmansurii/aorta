@@ -1,0 +1,487 @@
+/// Numbers in the names are the lines of TEST-CASES.md.
+namespace core
+
+const TAB: u64 = 48
+const ESC: u64 = 53
+const MS: u64 = 1_000_000
+
+priv fn win(id: u32, pid: i32, move title: str) -> Window { Window { id, pid, title, w: 800.0, h: 600.0, place: .Here } }
+priv fn seen(id: u32, pid: i32, move title: str) -> Seen { Seen { id, pid, layer: 0, alpha: 1.0, w: 800.0, h: 600.0, on_screen: true, on_space: true, title } }
+priv fn told(id: u32, move title: str) -> Told { Told { id, title, normal: true, minimized: false } }
+
+/// Apps 1, 2 and 3. App 1 has the windows 11, 12 and 13, the others have one each.
+priv fn a_book() -> Book {
+    let b = Book.new()
+    b.running([Program { pid: 1, name: "One" }, Program { pid: 2, name: "Two" }, Program { pid: 3, name: "Three" }])
+    b.has(1, [win(11, 1, "a"), win(12, 1, "b"), win(13, 1, "c")])
+    b.has(2, [win(21, 2, "d")])
+    b.has(3, [win(31, 3, "e")])
+    let _ = b.focused(1, 11, 1)
+    b
+}
+priv fn order(b: Book) -> Vec<u32> { let out: Vec<u32> = []; for r in b.rows() { out.push(r.window) }; out }
+
+test "S1.3 a frozen app keeps its windows and holds nobody up" {
+    let all = [seen(11, 1, "a"), seen(21, 2, "b"), seen(31, 3, "c")]
+    let a = Asker.new()
+    let b = a_book()
+    let clock: u64 = 0
+    let asked: Vec<i32> = []
+    // The fake Mac: every app answers in 1 ms, but from the second round on app 2 is frozen and takes the whole limit.
+    for turn in 0u64..3 {
+        a.round([1, 2, 3], all, clock, { pid =>
+            asked.push(pid)
+            if pid == 2 && turn > 0 { clock += 100 * MS; Reply { answer: .Nothing, at: clock } }
+            else { clock += MS; Reply { answer: .Windows([told(if pid == 1 { 11 } else if pid == 2 { 21 } else { 31 }, "new $pid")]), at: clock } }
+        }, { pid, list => b.has(pid, list) })
+    }
+    // It was asked once, once more in vain, and then left alone.
+    assert asked == [1, 2, 3, 1, 2, 3, 1, 3]
+    assert clock == 107 * MS
+    assert a.is_silent(2) && !a.is_silent(1)
+    assert b.rows().any({ r => r.window == 21 && r.title == "new 2" })
+    assert a.next() is .Some(_)
+    // Later it answers again.
+    clock = 6_000 * MS
+    a.round([2], all, clock, { _pid => Reply { answer: .Windows([told(21, "back")]), at: clock } }, { pid, list => b.has(pid, list) })
+    assert !a.is_silent(2) && b.rows().any({ r => r.title == "back" })
+}
+
+test "S1.3 an app that is frozen from the start still shows its windows" {
+    let a = Asker.new()
+    let got: Vec<Window> = []
+    a.round([2], [seen(21, 2, "b")], 0, { _pid => Reply { answer: .Nothing, at: 100 * MS } }, { _pid, list => for w in list { got.push(w.clone()) } })
+    assert got.len() == 1 && got[0].id == 21
+}
+
+test "S1.7 every window and every app without one has a row" {
+    let b = a_book()
+    b.running([Program { pid: 1, name: "One" }, Program { pid: 2, name: "Two" }, Program { pid: 3, name: "Three" }, Program { pid: 4, name: "Four" }])
+    let rows = b.rows()
+    assert rows.len() == 6
+    for r in rows { assert r.name != "" }
+    assert rows[5].window == 0 && rows[5].name == "Four"
+    // Each has a place of its own in the panel.
+    let l = layout(rows.len(), 1512.0, 982.0, plain())
+    assert l.slots() >= rows.len()
+}
+
+test "helper windows are no rows, windows on other Spaces are" {
+    let ghost = seen(12, 1, "")
+    let small = seen(13, 1, ""); small.h = 20.0
+    let away = seen(14, 1, "away"); away.on_screen = false
+    let list = windows_of(1, [seen(11, 1, "a"), ghost, small, away], .Windows([told(11, "a")]))
+    assert list.len() == 2
+    assert list[0].id == 11 && list[1].id == 14 && list[1].place == .Elsewhere
+}
+
+/// One quick tap: returns the window it goes to.
+priv fn tap(mut b: Book, now: u64) -> u32 {
+    let g = FREE
+    let c = Choice.new()
+    let rows = b.rows()
+    let p = g.press(TAB, COMMAND, false, false, false)
+    let _ = c.take(p.note, rows.len(), 4, b.start(rows), now)
+    let r = g.change(0, false)
+    let .Go(at) = c.take(r.note, rows.len(), 4, 0, now + 30 * MS) else { return 0 }
+    b.switched(rows[at].pid, rows[at].window, now + 30 * MS)
+    rows[at].window
+}
+
+test "S4.1 fifty quick taps go between the same two windows" {
+    let b = a_book()
+    let now = 1000 * MS
+    let first = tap(mut b, now)
+    let second = tap(mut b, now + 100 * MS)
+    assert first != second
+    for i in 1u64..50 {
+        now += 200 * MS
+        assert tap(mut b, now) == first
+        // macOS reports the switch before this one only now.
+        assert !b.focused(if second < 20 { 1 } else { 2 }, second, now + 40 * MS)
+        assert tap(mut b, now + 100 * MS) == second
+    }
+}
+
+test "S4.3 the other windows of the app keep their place" {
+    let b = a_book()
+    let _ = b.focused(2, 21, 1)
+    let _ = b.focused(3, 31, 2)
+    assert order(b) == [31, 21, 11, 12, 13]
+    let _ = b.focused(1, 12, 3)
+    assert order(b) == [12, 31, 21, 11, 13]
+    // The app answers in another order. That changes nothing.
+    b.has(1, [win(13, 1, "c"), win(11, 1, "a"), win(12, 1, "b")])
+    assert order(b) == [12, 31, 21, 11, 13]
+}
+
+test "S4.4 the second row is selected" {
+    let b = a_book()
+    assert b.start(b.rows()) == 1
+    assert Book.new().start([]) == 0
+    // The app in front has no window, so the first row is the last window.
+    b.running([Program { pid: 1, name: "One" }, Program { pid: 4, name: "Four" }])
+    let _ = b.focused(4, 0, 5)
+    assert b.start(b.rows()) == 0
+}
+
+test "S8.2 one quick tap moves one row, however late the notes come" {
+    let c = Choice.new()
+    assert c.take(.Press { key: .Tab, back: false }, 5, 4, 1, 0) == .Open
+    assert c.take(.Release, 5, 4, 1, 3000 * MS) == .Go(1)
+    assert c.take(.Release, 5, 4, 1, 3001 * MS) == .Nothing
+}
+
+test "S8.3 no order of keys leaves the panel open" {
+    let x: u64 = 88172645463325252
+    let codes: [u64] = [48, 50, 53, 36, 18, 25, 12, 13, 3, 0, 123, 126]
+    for _run in 0u64..3000 {
+        let g = FREE
+        let c = Choice.new()
+        // What an app in front saw: keys that went down and not up again.
+        let down: Vec<u64> = []
+        // Keys that a finger holds.
+        let held: Vec<u64> = []
+        let flags: u64 = 0
+        for _step in 0u64..30 {
+            x = x ^ x << 13; x = x ^ x >> 7; x = x ^ x << 17
+            let what = x % 10
+            let code = codes[x / 16 % codes.len()]
+            let note: Note = .Nothing
+            if what < 4 {
+                let was = c.open
+                let v = g.press(code, flags, held.contains(code), !c.open, false)
+                if was && flags & COMMAND != 0 { assert v.eat }
+                if !v.eat && !down.contains(code) && !held.contains(code) { down.push(code) }
+                if !held.contains(code) { held.push(code) }
+                note = v.note
+            } else if what < 6 {
+                if !held.contains(code) { continue }
+                let eaten = g.lift(code)
+                if down.contains(code) { assert !eaten }
+                let left: Vec<u64> = []
+                for d in down { if d != code { left.push(d) } }
+                down = left
+                let rest: Vec<u64> = []
+                for h in held { if h != code { rest.push(h) } }
+                held = rest
+            } else {
+                flags = if what < 8 { flags ^ COMMAND } else { flags ^ SHIFT }
+                // Every fourth time macOS loses the news.
+                if x / 512 % 4 != 0 { note = g.change(flags, !c.open).note }
+            }
+            let _ = c.take(note, 5, 4, 1, 0)
+        }
+        // Everyone lets go, and macOS tells nobody. The main thread looks at the keyboard itself.
+        let _ = c.checked(false)
+        if c.checked(false) { let _ = c.take(.Release, 5, 4, 1, 0) }
+        assert !c.open
+        // The next plain key is not swallowed.
+        assert !g.press(0, 0, false, !c.open, false).eat && !g.lift(0)
+    }
+}
+
+test "a number that stays held types nothing into the window it went to" {
+    let g = FREE
+    let _ = g.press(TAB, COMMAND, false, true, false)
+    assert g.press(18, COMMAND, false, false, false).eat
+    assert g.press(18, COMMAND, true, true, false).eat && g.press(18, 0, true, true, false).eat
+    assert g.lift(18)
+    assert !g.press(18, COMMAND, false, true, false).eat && !g.lift(18)
+}
+
+test "S8.5 a pointer that rests selects nothing" {
+    let c = Choice.new()
+    let _ = c.take(.Press { key: .Tab, back: false }, 5, 4, 1, 0)
+    for _ in 0..10 { assert c.point(300.0, 200.0, .Some(3)) == .Nothing }
+    assert c.point(301.0, 201.0, .Some(3)) == .Nothing
+    assert c.at == 1
+    assert c.point(320.0, 200.0, .Some(3)) == .Move
+    assert c.at == 3
+}
+
+/// What a key does right after the panel opened.
+priv fn act(code: u64) -> Act {
+    let c = Choice.new()
+    let g = FREE
+    let _ = c.take(g.press(TAB, COMMAND, false, true, true).note, 12, 4, 1, 0)
+    c.take(g.press(code, COMMAND, false, false, true).note, 12, 4, 1, 0)
+}
+
+test "S8.8 each key does one thing, and after F letters are text" {
+    assert act(12) == .Quit(1) && act(13) == .Close(1) && act(46) == .Minimize(1) && act(4) == .Hide(1) && act(3) == .Find
+    let digits: [u64] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
+    for i in 0..9 { assert act(digits[i]) == .Go(i) }
+    let c = Choice.new()
+    let g = FREE
+    let _ = c.take(g.press(TAB, COMMAND, false, true, true).note, 12, 4, 1, 0)
+    let _ = c.take(g.press(3, COMMAND, false, false, true).note, 12, 4, 1, 0)
+    for code in [12u64, 13, 46, 4, 3, 18, 25] { assert c.take(g.press(code, COMMAND, false, false, true).note, 12, 4, 1, 0) == .Nothing }
+    // Cmd may go up now, and the panel stays for the search.
+    assert g.change(0, false).note == .Nothing && c.open
+    assert c.take(g.press(ESC, 0, false, false, true).note, 12, 4, 1, 0) == .Cancel
+}
+
+test "S10.1 previews keep their shape" {
+    let room = shaped("windows", "medium", false).room()
+    for (w, h) in [(3440.0f64, 200.0f64), (200.0, 3000.0), (30.0, 20.0), (1512.0, 982.0), (1.0, 1.0)] {
+        let b = fit(w, h, room)
+        assert b.x >= room.x && b.y >= room.y && b.x + b.w <= room.x + room.w + 0.01 && b.y + b.h <= room.y + room.h + 0.01
+        assert b.w <= w + 1.0 && b.h <= h + 1.0
+        let off = b.w * h - b.h * w
+        assert off < 0.01 * w * h && off > -0.01 * w * h || b.w <= 2.0 || b.h <= 2.0
+    }
+}
+
+priv fn shaped(view: str, size: str, music: bool) -> Shape { let s = Settings.new(); assert s.set("view", view) && s.set("size", size); shape(s, music, if music { WIDE } else { [0.0; 6] }) }
+/// The room for numbers as on a real Mac, all six on.
+priv const WIDE: [f64; 6] = [28.0, 48.0, 60.0, 44.0, 28.0, 33.0]
+priv fn plain() -> Shape { shaped("icons", "medium", false) }
+
+test "S10.2 the panel fits the screen in every view, place and size, and every row can be reached" {
+    for (w, h) in [(1512.0f64, 982.0f64), (1024.0, 640.0), (3440.0, 1440.0), (900.0, 1440.0)] {
+        for view in ["icons", "windows", "list"] { for size in ["small", "medium", "large"] { for music in [true, false] {
+            for count in [1u64, 12, 200] {
+                let l = layout(count, w, h, shaped(view, size, music))
+                assert l.all_w <= w && l.all_h <= h && l.w <= l.all_w && l.cols >= 1 && l.lines >= 1
+                for where_ in ["center", "top", "bottom", "left", "right"] {
+                    let (x, y) = l.spot(w, h, where_)
+                    assert x >= 0.0 && y >= 0.0 && x + l.all_w <= w && y + l.all_h <= h
+                }
+                let first: u64 = 0
+                for at in 0..count {
+                    first = l.scrolled(first, at)
+                    assert at >= first * l.cols && at < first * l.cols + l.slots()
+                    let cell = l.cell(at - first * l.cols)
+                    assert l.slot_at(l.x + cell.x + 5.0, cell.y + 5.0) == .Some(at - first * l.cols)
+                }
+                // The buttons of the music are no rows.
+                let c = l.control(1)
+                c.x += l.bar.x
+                c.y += l.bar.y
+                if music { assert l.control_at(c.x + 9.0, c.y + 9.0) == .Some(1) && l.slot_at(c.x + 9.0, c.y + 9.0) is .None }
+                else { assert l.control_at(c.x + 9.0, c.y + 9.0) is .None }
+            }
+        } } }
+    }
+}
+
+test "the panel fits the screen with every number at its end" {
+    for view in ["icons", "windows", "list"] { for high in [true, false] { for words in ["yes", "no"] {
+        let s = Settings.new()
+        assert s.set("view", view) && s.set("titles", words) && s.set("size", if high { "large" } else { "small" })
+        for one in all_settings() { if one.kind == .Number { assert s.set(one.key, "${if high { one.high } else { one.low }}") } }
+        for count in [1u64, 12, 200] {
+            let l = layout(count, 1512.0, 982.0, shape(s, true, WIDE))
+            assert l.all_w <= 1512.0 && l.all_h <= 982.0 && l.cols >= 1 && l.lines >= 1
+            let r = l.shape.room()
+            assert l.shape.icon > 0.0 && (!l.shape.cards || r.w > 0.0 && r.h > 0.0)
+            assert l.slot_at(l.x + l.cell(l.slots() - 1).x + 1.0, l.cell(l.slots() - 1).y + 1.0) == .Some(l.slots() - 1)
+        }
+    } } }
+}
+
+test "nothing in the lower pane overlaps or leaves it, with and without music, at every width" {
+    for player in [true, false] { for screen in [900.0f64, 1512.0] { for on in 0..64u64 { for count in 1u64..13 {
+        let wide = WIDE
+        for i in 0..6u64 { if (on >> i.to_u32()) & 1 == 0 { wide[i] = 0.0 } }
+        let l = layout(count, screen, 982.0, shape(Settings.new(), player, wide))
+        if !player && on == 0 { assert l.bar.h == 0.0 && l.all_h == l.h; continue }
+        assert l.bar.y >= l.h + 8.0 && l.bar.y + l.bar.h <= l.all_h && l.bar.x >= 0.0 && l.bar.x + l.bar.w <= l.all_w
+        let free: f64 = 0.0
+        if player {
+            assert l.bar.words_x + l.bar.words_w <= l.control(0).x && l.bar.words_w >= 160.0
+            free = l.control(2).x + 26.0
+            if l.bar.count > 0 { assert l.bar.line_x > free && l.bar.line_x < l.bar.from }
+        }
+        let seen: Vec<(Box, Box)> = []
+        for i in 0..6u64 { if l.widget(i) is .Some(w) {
+            assert w.0.x >= free && w.1.x > w.0.x + w.0.w && w.1.x + wide[i] <= l.bar.w - 10.0 && w.0.y >= 4.0 && w.0.y + w.0.h <= l.bar.h - 4.0
+            for old in seen { assert w.0.x >= old.1.x + 20.0 || w.0.y >= old.0.y + 18.0 }
+            seen.push(w)
+        } }
+        assert seen.len() == l.bar.count
+    } } } }
+}
+
+test "as it comes, the icon view has the measures of macOS's own switcher" {
+    let s = Settings.new()
+    assert s.set("subtitles", "no")
+    let l = layout(5, 2048.0, 1152.0, shape(s, false, [0.0; 6]))
+    assert l.w == 712.0 && l.h == 176.0 && l.shape.icon == 128.0 && l.shape.round == 56.0 && l.shape.once
+    assert l.cell(1).x - l.cell(0).x == 134.0 && l.mark(0).0.w == 120.0 && l.mark(0).0.y == 28.0
+    // It stands in the middle of the screen, also with the lower pane, and the subtitle only makes it higher.
+    assert l.spot(2048.0, 1152.0, "center").1 == 488.0
+    let more = layout(5, 2048.0, 1152.0, shape(Settings.new(), true, WIDE))
+    assert more.w == 712.0 && more.h == 190.0 && more.spot(2048.0, 1152.0, "center").1 + more.all_h - more.h == 481.0
+    assert time_text(187_400) == "3:07" && time_text(3_605_000) == "1:00:05"
+}
+
+test "the numbers in the bar read as in macOS" {
+    assert busy((100, 1000), (138, 1100)) == .Some(38) && busy((0, 0), (5, 5)) == .Some(100)
+    assert busy((5, 5), (5, 5)) is .None && busy((900, 1000), (10, 50)) is .None
+    assert memory_text(12_025_908_428) == "11.2 GB" && memory_text(137_438_953_472) == "128 GB" && memory_text(0) == "0.0 GB"
+    assert disk_text(212_400_000_000) == "212 GB" && disk_text(1_400_000_000_000) == "1.4 TB"
+    assert rate_text(0) == "0 KB/s" && rate_text(84_000) == "84 KB/s" && rate_text(1_240_000) == "1.2 MB/s" && rate_text(112_000_000) == "112 MB/s"
+    assert battery_symbol(82, false) == "battery.75percent" && battery_symbol(5, true) == "battery.100percent.bolt" && battery_symbol(5, false) == "battery.0percent"
+    assert battery_alarm(20, false) == .Warning && battery_alarm(10, false) == .Critical && battery_alarm(5, true) == .No
+    assert !cpu_is_hot(99, 20, false) && cpu_is_hot(90, 86, false) && cpu_is_hot(80, 99, true) && !cpu_is_hot(70, 80, true)
+}
+
+test "lines are of the same length" {
+    let l = layout(40, 2048.0, 1152.0, plain())
+    assert l.cols == 20 && l.lines == 2 && l.shape.icon == 64.0
+    // Fewer only get smaller icons.
+    assert layout(16, 2048.0, 1152.0, plain()).lines == 1
+    assert layout(3, 2048.0, 1152.0, plain()).cols == 3
+}
+
+test "the mark glides only to a cell that touches" {
+    let l = layout(12, 380.0, 1152.0, plain())
+    assert l.cols == 4 && l.lines == 3
+    assert l.beside(0, 1) && l.beside(2, 1) && l.beside(1, 5) && l.beside(9, 5)
+    assert !l.beside(3, 4) && !l.beside(3, 0) && !l.beside(0, 11) && !l.beside(2, 2)
+}
+
+test "one row for each app, which goes to its last window" {
+    let b = a_book()
+    b.running([Program { pid: 1, name: "One" }, Program { pid: 2, name: "Two" }, Program { pid: 3, name: "Three" }, Program { pid: 4, name: "Four" }])
+    let _ = b.focused(1, 12, 1)
+    let rows = b.listed(true, true, [])
+    assert rows.len() == 4 && rows[0].window == 12 && rows[0].name == "One" && b.start(rows) == 1
+    assert b.listed(true, false, []).len() == 3
+    assert b.listed(false, true, []).len() == 6
+    // A hidden app has no row, in either view.
+    for by_app in [true, false] { assert !b.listed(by_app, true, [1]).any({ r => r.pid == 1 }) }
+}
+
+test "a letter goes through the apps that begin with it" {
+    let b = a_book()
+    // Two and Three: t = 19. One is in front.
+    let first = b.by_letter(19, []) ?? 0
+    b.switched(first, 0, 5)
+    let second = b.by_letter(19, []) ?? 0
+    assert first != second && first + second == 5
+    b.switched(second, 0, 6)
+    assert b.by_letter(19, []) == .Some(first)
+    assert b.by_letter(25, []) is .None && b.by_letter(19, [2, 3]) is .None
+    assert b.letters([]) == (1u64 << 19 | 1u64 << 14)
+}
+
+test "only the right Cmd with a letter of an app is taken" {
+    let t: u64 = 17
+    let letters: u64 = 1u64 << 19
+    let g = FREE
+    assert g.jump(t, COMMAND | 0x10, letters) == .Some(19)
+    // Its way up is ours too, once.
+    assert g.lift(t) && !g.lift(t)
+    assert g.jump(t, COMMAND | 0x8, letters) is .None && g.jump(t, COMMAND | 0x18, letters) is .None && g.jump(t, COMMAND | SHIFT | 0x10, letters) is .None
+    assert g.jump(8, COMMAND | 0x10, letters) is .None && !g.lift(8)
+}
+
+test "settings take only what they can be" {
+    let s = Settings.new()
+    assert s.is("view", "icons") && s.set("view", "list") && s.is("view", "list")
+    assert !s.set("view", "cube") && !s.set("nothing", "yes") && s.is("view", "list")
+    assert s.after("view") == "icons" && s.after("size") == "large"
+    assert s.set("color", "Ff8b5d") && !s.set("color", "red") && !s.set("opacity", "101") && !s.set("icon", "9") && s.set("font", "Menlo") && s.set("opacity", "33")
+    assert color_text(color_in("ff8b5d") ?? 0) == "ff8b5d"
+    assert wants_light(0x101010) && !wants_light(0xf4f1ea)
+}
+
+test "the app list hides its apps, or shows only them" {
+    let s = Settings.new()
+    assert !s.hides("a.b")
+    assert s.set("apps", s.ticked("a.b")) && s.set("apps", s.ticked("c.d")) && s.of("apps") == "a.b,c.d"
+    assert s.hides("a.b") && !s.hides("x.y")
+    let _ = s.set("rule", "only")
+    assert !s.hides("a.b") && s.hides("x.y")
+    let _ = s.set("apps", s.ticked("a.b")); let _ = s.set("apps", s.ticked("c.d"))
+    // An empty list would leave an empty panel.
+    assert s.of("apps") == "" && !s.hides("x.y")
+}
+
+test "S10.7 the part that differs is readable" {
+    let titles = ["Project Alpha / Budget 2025 - Chrome", "Project Alpha / Budget 2026 - Chrome", "Project Alpha / Plan - Chrome", "Project Alpha / Größe - Chrome", "Project Alpha / Notes - Chrome", "Project Alpha / Tests - Chrome"]
+    assert apart(titles, 0) == "…Budget 2025"
+    assert apart(titles, 2) == "…Plan"
+    assert apart(titles, 3) == "…Größe"
+    assert apart(["Same", "Same"], 1) == "Same"
+    assert apart(["Only one"], 0) == "Only one"
+}
+
+test "every row has a title and a subtitle" {
+    let r = Row { window: 5, pid: 1, name: "Notes", title: "Plan", w: 8.0, h: 6.0, place: .Here }
+    assert r.words(false) == ("Notes", "Plan") && r.words(true) == ("Plan", "Notes")
+    r.place = .Minimized
+    assert r.words(false) == ("Notes", "Minimized · Plan") && r.words(true) == ("Plan", "Minimized · Notes")
+    // A title that only says the name again tells nothing.
+    r.title = "Notes"
+    assert r.words(false) == ("Notes", "Minimized") && r.words(true) == ("Notes", "Minimized")
+    r.window = 0
+    assert r.words(false) == ("Notes", "No windows")
+    let b = a_book()
+    assert b.listed(true, true, [])[0].title == "3 windows" && b.listed(true, true, [])[1].title == "d"
+}
+
+test "Spotify gets its text in the right form" {
+    // The bytes and their text are the example of RFC 7636, appendix B.
+    let hash: Vec<u8> = [19, 211, 30, 150, 26, 26, 216, 236, 47, 22, 177, 12, 76, 152, 46, 8, 118, 168, 120, 173, 109, 241, 68, 86, 110, 225, 137, 74, 203, 112, 249, 195]
+    assert base64url(hash) == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    assert base64url([102]) == "Zg" && base64url([102, 111]) == "Zm8" && base64url([]) == ""
+    assert form([("a", "x y&z"), ("b", "http://1:2/ü")]) == "a=x%20y%26z&b=http%3A%2F%2F1%3A2%2F%C3%BC"
+}
+
+test "only our own sign-in counts" {
+    assert code_in("GET /login?code=abc&state=xyz HTTP/1.1", "xyz") == .Some("abc")
+    assert code_in("GET /login?error=access_denied&state=xyz HTTP/1.1", "xyz") == .Some("")
+    assert code_in("GET /login?code=abc&state=other HTTP/1.1", "xyz") is .None && code_in("GET /login?code=abc HTTP/1.1", "") is .None
+    assert code_in("GET /favicon.ico HTTP/1.1", "xyz") is .None && code_in("", "xyz") is .None
+}
+
+test "the shape of a value is read as Objective-C writes it" {
+    let texts = ["{CGRect={CGPoint=dd}{CGSize=dd}}", "r^{CGSize=dd}", "{CGSize=dd}", "{?=qiIq}", "@\"NSString\"", "@?", "Vv", "B", "Q", "S", "f", ""]
+    let out = ""
+    for t in texts { out = "$out${shape_of(t)}" }
+    assert out == "RwPTwwvBwsf?"
+    assert shapes_fit("wwd", "wwd") && shapes_fit("wwd", "vwd")
+    assert !shapes_fit("wwd", "wwf") && !shapes_fit("vwd", "wwd") && !shapes_fit("ww", "vwd") && !shapes_fit("", "v")
+}
+
+test "every setting of a page can be reached, once, and only where it does something" {
+    let seen: Vec<str> = []
+    for view in ["icons", "windows", "list"] { for back in ["glass", "color"] { for p in pages() {
+        let s = Settings.new()
+        assert s.set("view", view) && s.set("background", back)
+        let here: Vec<str> = []
+        for one in sections(p.name, s) { for k in one.keys { assert !here.contains(k); here.push(k.clone()); if !seen.contains(k) { seen.push(k.clone()) } } }
+        for one in all_settings() { if here.contains(one.key) { assert one.page == p.name } }
+        assert here.contains("row") == (p.name == "Size & Text" && view == "list") && here.contains("color") == (p.name == "Switcher" && back == "color")
+    } } }
+    for one in all_settings() { if !one.page.is_empty() && one.kind != .Apps { assert seen.contains(one.key) } }
+    assert found("corner") == ["corners"] && found("NAME size") == ["title"] && found("zebra").is_empty()
+}
+
+/// Where letting go of Cmd leads after these keys.
+priv fn after_keys(codes: Vec<u64>) -> Act {
+    let c = Choice.new()
+    let g = FREE
+    let _ = c.take(g.press(TAB, COMMAND, false, true, false).note, 5, 5, 1, 0)
+    for k in codes { let _ = c.take(g.press(k, COMMAND, false, false, false).note, 5, 5, 1, 0) }
+    c.take(.Release, 5, 5, 1, 0)
+}
+
+test "music keys play and skip, and letting go stays where you are" {
+    for k in [43u64, 11] { assert act(k) == .Music(0) }
+    for k in [49u64, 35] { assert act(k) == .Music(1) }
+    for k in [47u64, 45] { assert act(k) == .Music(2) }
+    assert after_keys([]) == .Go(1) && after_keys([49]) == .Cancel && after_keys([45, 45]) == .Cancel
+    // A window that was chosen counts, before the music or after it.
+    assert after_keys([TAB, 45]) == .Go(2) && after_keys([45, TAB]) == .Go(2)
+    // A key that is held skips one song.
+    let g = FREE
+    let _ = g.press(TAB, COMMAND, false, true, false)
+    let _ = g.press(45, COMMAND, false, false, false)
+    let held = g.press(45, COMMAND, true, false, false)
+    assert held.eat && held.note == .Nothing
+}

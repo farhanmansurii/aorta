@@ -1,0 +1,76 @@
+/// A second way to get Cmd+Tab, tried on its own: no filter on keys, so no strong permission. macOS's own Cmd+Tab
+/// is turned off, and then any app may register it like every other shortcut.
+/// The danger: macOS doesn't turn its own back on when the program ends. So a second process, the guard, waits
+/// for the end of the first and turns it on again. `--give-back` does the same by hand.
+namespace aorta
+
+/// The number of Cmd+Tab in macOS's list of its own shortcuts. The others are not touched.
+const OWN_CMD_TAB: i32 = 1
+
+/// Turns macOS's own Cmd+Tab on or off. Private: there is no public call for it, and as long as macOS uses the keys
+/// itself, a registered shortcut gets nothing. Missing, this answers false and the probe ends before it changes anything.
+priv fn own_cmd_tab(on: bool) -> bool needs { mac.Mac, std.Unsafe } {
+    let f = mac.private_call(c"CGSSetSymbolicHotKeyEnabled")
+    f != 0 && mac.Mac.turn_shortcut(f, OWN_CMD_TAB, on) == 0
+}
+/// Private as well, and only read.
+priv fn own_is_on() -> Option<bool> needs { mac.Mac, std.Unsafe } {
+    let f = mac.private_call(c"CGSIsSymbolicHotKeyEnabled")
+    if f == 0 { .None } else { .Some(mac.Mac.shortcut_is_on(f, OWN_CMD_TAB)) }
+}
+
+fn give_back() -> u8 needs { mac.Mac, std.Unsafe } {
+    let ok = own_cmd_tab(true) && own_is_on() == .Some(true)
+    say(if ok { "macOS's own Cmd+Tab is on." } else { "macOS did not take it. Log out and in again, that also restores it." })
+    if ok { 0 } else { 1 }
+}
+
+/// Waits until process `pid` is gone, two minutes at most, and turns macOS's Cmd+Tab on.
+fn be_guard(pid: i32, args: Vec<str>) needs { mac.Mac, std.Unsafe } {
+    let marks = if value_of(args, "--marks") is .Some(path) { new_file(path) } else { -1 }
+    mark(marks, "guard ready\n")
+    let end = mac.now() + 120_000_000_000
+    while mac.now() < end && mac.Mac.kill(pid, 0) == 0 { pause(20) }
+    let ok = own_cmd_tab(true) && own_is_on() == .Some(true)
+    mark(marks, "${if ok { "PASS " } else { "FAIL " }} After the kill, the guard turned macOS's own Cmd+Tab on again\n")
+}
+
+@c_fn("aorta_shortcut")
+pub fn shortcut_came(_next: mac.Obj, _event: mac.Obj, m: u64) -> i32 {
+    provide { std.Unsafe } { provide { mac.Mac } { mac.poke(m, 0, mac.now()) } }
+    0
+}
+
+/// tools/mac/second-way.sh asks for a yes before it starts this. It ends by killing itself, as in a crash.
+fn second_way(path: str) -> u8 needs { mac.Mac, Own, std.Unsafe } {
+    let _ = mac.Mac.alarm(60)
+    let file = new_file(path)
+    let app = mac.Mac.app(mac.Mac.app_class())
+    let _ = mac.Mac.set_policy(app, 1)
+    mac.Mac.finish_launching(app)
+    if own_is_on() != .Some(true) { mark(file, "SKIP  macOS's own Cmd+Tab is off already, or macOS doesn't say. Nothing was changed\n"); return 1 }
+    let guard = start(["--guard", "${mac.Mac.pid()}"], "$path.guard")
+    let safe = false
+    for _ in 0..50 { if marks_of(guard).contains("guard ready") { safe = true; break }; pause(100) }
+    if !safe { mark(file, "FAIL  The guard did not start. Nothing was changed\n"); return 1 }
+    if !own_cmd_tab(false) { mark(file, "FAIL  macOS did not turn its Cmd+Tab off\n"); let _ = own_cmd_tab(true); return 1 }
+    let m = mac.Mac.calloc(1, 8)
+    let handler: u64 = 0
+    let key: u64 = 0
+    // Class "keyb", kind 5: a registered shortcut was pressed. 0x100 is Cmd.
+    let a = mac.Mac.add_handler(mac.Mac.app_target(), Own.on_shortcut().raw(), 1, [mac.EventType { class: 0x6b65_7962, kind: 5 }], m, mut handler)
+    let b = mac.Mac.add_shortcut(TAB.to_u32(), 0x100, mac.ShortcutId { signature: 0x616f_7274, id: 1 }, mac.Mac.app_target(), 0, mut key)
+    mark(file, "${if a == 0 && b == 0 { "PASS " } else { "FAIL " }} macOS's Cmd+Tab is off, and registering ours answered $a and $b\n")
+    mark(file, "Press now\n")
+    let end = mac.now() + 25_000_000_000
+    let released = false
+    while mac.now() < end && !released { mac.pooled() {
+        let e = mac.or_nil(mac.Mac.next_event(app, std.u64.MAX, mac.Mac.soon(mac.Mac.date_class(), 0.02), mac.ns("kCFRunLoopDefaultMode"), true))
+        if !e.is_nil() { mac.Mac.dispatch(app, e) }
+        if mac.peek(m, 0) != 0 && mac.Mac.flags_now(0) & core.COMMAND == 0 { released = true }
+    } }
+    mark(file, "${if mac.peek(m, 0) != 0 { "PASS " } else { "FAIL " }} Cmd+Tab reached Aorta without a filter\n")
+    mark(file, "${if released { "PASS " } else { "FAIL " }} Aorta saw that Cmd was let go\n")
+    let _ = mac.Mac.kill(mac.Mac.pid(), 9)
+    1
+}

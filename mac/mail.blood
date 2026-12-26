@@ -1,0 +1,56 @@
+/// Notes from one thread to another. Any thread may post, one thread takes. The lock is held for a few
+/// machine instructions only.
+namespace mac
+
+@repr(C) @derive(Copy)
+pub struct Note { kind: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64 }
+pub const EMPTY: Note = Note { kind: 0, a: 0, b: 0, c: 0, d: 0, e: 0, f: 0, g: 0 }
+
+const NOTES: u64 = 8192
+// Words before the notes: the lock, how many were taken, how many posted, the semaphore of a waiting thread.
+const TAKEN: u64 = 1
+const POSTED: u64 = 2
+const BELL: u64 = 3
+const FIRST: u64 = 32
+
+/// Mail for the main thread wakes the app's own event loop, other mail a thread that waits in `wait_for`.
+pub fn new_mail(main: bool) -> u64 needs { Mac, std.Unsafe } {
+    let m = Mac.calloc(FIRST + NOTES * 64, 1)
+    if !main { poke(m, BELL, Mac.semaphore(0).raw) }
+    m
+}
+
+/// False if nobody took the last 8192 notes. The note is lost then.
+pub fn post(mail: u64, note: Note) -> bool needs { Mac, std.Unsafe } {
+    Mac.lock(mail)
+    let posted = peek(mail, POSTED)
+    let fits = posted - peek(mail, TAKEN) < NOTES
+    if fits {
+        std.ffi.MutPtr.from_raw<Note>(mail + FIRST).write_at(posted % NOTES, note)
+        poke(mail, POSTED, posted + 1)
+    }
+    Mac.unlock(mail)
+    let bell = peek(mail, BELL)
+    if bell != 0 { let _ = Mac.signal(Obj { raw: bell }) } else { pooled() {
+        let wake = Mac.own_event(Mac.event_class(), 15, Point { x: 0.0, y: 0.0 }, 0, 0.0, 0, 0, 0, 0, 0)
+        Mac.post_event(Mac.app(Mac.app_class()), wake, false)
+    } }
+    fits
+}
+
+pub fn take(mail: u64) -> Option<Note> needs { Mac, std.Unsafe } {
+    Mac.lock(mail)
+    let taken = peek(mail, TAKEN)
+    let out: Option<Note> = .None
+    if taken != peek(mail, POSTED) {
+        out = .Some(std.ffi.Ptr.from_raw<Note>(mail + FIRST).read_at(taken % NOTES))
+        poke(mail, TAKEN, taken + 1)
+    }
+    Mac.unlock(mail)
+    out
+}
+
+/// Sleeps until someone posts, or at most `ns` nanoseconds.
+pub fn wait_for(mail: u64, ns: u64) needs { Mac, std.Unsafe } {
+    let _ = Mac.wait(Obj { raw: peek(mail, BELL) }, Mac.after(0, ns.to_i64()))
+}

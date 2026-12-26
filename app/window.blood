@@ -1,0 +1,37 @@
+/// Windows of our own for the test of switching (S5.1). Each is an app by itself, with one field that says how
+/// much was typed into it. So the test types into nobody else's window.
+namespace aorta
+
+/// Kinds: plain, small (minimized), full (full screen), secret (a password field).
+priv fn be_window(kind: str, args: Vec<str>) needs { mac.Mac, std.Unsafe } {
+    let _ = mac.Mac.alarm(120)
+    let marks = if value_of(args, "--marks") is .Some(path) { new_file(path) } else { -1 }
+    let app = mac.Mac.app(mac.Mac.app_class())
+    let _ = mac.Mac.set_policy(app, 0)
+    mac.Mac.finish_launching(app)
+    // Titled, can be closed, minimized and resized.
+    let w = mac.Mac.init_window(mac.Mac.alloc(mac.Mac.window_class()), mac.Rect { x: 200.0, y: 300.0, w: 480.0, h: 200.0 }, 15, 2, false)
+    mac.Mac.set_title(w, mac.ns("Aorta test window, $kind"))
+    mac.Mac.set_released(w, false)
+    if kind == "full" { mac.Mac.set_behavior(w, 128) }
+    let field = mac.Mac.init_view(mac.Mac.alloc(if kind == "secret" { mac.Mac.secret_class() } else { mac.Mac.field_class() }), mac.Rect { x: 40.0, y: 90.0, w: 400.0, h: 24.0 })
+    mac.Mac.add_view(mac.Mac.content_view(w), field)
+    mac.Mac.come_forward(app, true)
+    mac.Mac.show_key(w, 0)
+    let _ = mac.Mac.focus(w, .Some(field))
+    let begun = mac.now()
+    let changed = false
+    let last: u64 = 0
+    mark(marks, "window id=${mac.Mac.window_number(w)} typed=0\n")
+    while true { mac.pooled() {
+        let e = mac.or_nil(mac.Mac.next_event(app, std.u64.MAX, mac.Mac.soon(mac.Mac.date_class(), 0.05), mac.ns("kCFRunLoopDefaultMode"), true))
+        if !e.is_nil() { mac.Mac.dispatch(app, e) }
+        if !changed && mac.now() > begun + 700_000_000 {
+            changed = true
+            if kind == "small" { mac.Mac.make_small(w, 0) }
+            if kind == "full" { mac.Mac.fill_screen(w, 0) }
+        }
+        let n = mac.Mac.length(mac.Mac.typed_text(field))
+        if n != last { last = n; mark(marks, "window id=${mac.Mac.window_number(w)} typed=$n\n") }
+    } }
+}

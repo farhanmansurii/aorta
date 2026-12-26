@@ -1,0 +1,234 @@
+/// One panel per screen, built and filled before anyone needs it. Showing it draws nothing new.
+namespace aorta
+
+// Dark and light text. The chosen cell is a veil of the same color, as in macOS's own switcher.
+priv const ON_LIGHT: u32 = 0x181d16
+const ON_DARK: u32 = 0xffffff
+/// Short enough to keep up with a held Tab.
+priv const GLIDE: f64 = 0.09
+
+/// What a cell shows now, so that only changes cost something.
+struct Cell { picture: mac.Obj, icon: mac.Obj, words: mac.Obj, says: str, shows: u64, badge: u64 }
+
+/// A piece of glass: its view, what has its corners, and the layer that everything in it lies on.
+@derive(Copy) struct Pane { view: mac.Obj, round: mac.Obj, root: mac.Obj, ground: mac.Obj }
+
+struct Panel {
+    panel: mac.Obj, choice: mac.Obj, cells: Vec<Cell>, strip: Strip
+    /// The pane with the cells, and the one under it with the player and the numbers.
+    upper: Pane, lower: Pane
+    /// The lower left corner of both panes in the view that holds them. Without a `panel` it is the preview in the settings.
+    corner: mac.Point
+    /// The screen, counted from the lower left corner of the main one, and its pixels per point.
+    screen: mac.Rect, scale: f64, frame: mac.Rect
+    layout: core.Layout, first: u64, ink: u32, chosen: u64
+}
+
+/// How everything looks now.
+struct Style { shape: core.Shape, spot: str, font: str, weight: f64 }
+
+/// With `clear`, a hidden panel stays in front and is only see-through. The speed test compares both ways.
+pub fn build_panel(screen: mac.Rect, scale: f64, dark: bool, clear: bool, s: core.Settings) -> Panel needs { mac.Mac, std.Unsafe } {
+    let (panel, root) = mac.new_panel(mac.with_room(screen), 1000)
+    mac.set_dark(panel, ground_color(dark, s).1)
+    let p = build_in(mac.Mac.content_view(panel), panel, root, screen, scale, dark, s)
+    if clear {
+        mac.Mac.ignore_mouse(panel, true)
+        mac.Mac.set_window_alpha(panel, 0.0)
+        mac.Mac.show(panel)
+    }
+    p
+}
+
+/// Both panes in a view, and everything on them.
+fn build_in(view: mac.Obj, panel: mac.Obj, root: mac.Obj, screen: mac.Rect, scale: f64, dark: bool, s: core.Settings) -> Panel needs { mac.Mac, std.Unsafe } {
+    let light_text = ground_color(dark, s).1
+    let ink = if light_text { ON_DARK } else { ON_LIGHT }
+    let below = mac.new_layer(root)
+    mac.Mac.set_flipped(below, true)
+    let upper = new_pane(view, root, ink, s)
+    let lower = new_pane(view, below, ink, s)
+    let choice = mac.new_layer(upper.ground)
+    mac.soften(choice)
+    if s.is("highlight", "accent") {
+        mac.Mac.set_layer_color(choice, mac.Mac.plain_color(mac.Mac.accent(mac.Mac.color_class())))
+        // Weak enough that the title stays readable on every accent color.
+        mac.Mac.set_strength(choice, 0.5)
+    } else if light_text {
+        // Measured in macOS's switcher.
+        paint(choice, 0xffffff, 0.26)
+        mac.add_light(choice)
+    } else { paint(choice, ink, 0.1) }
+    let strip = new_strip(lower.ground, ink)
+    let p = Panel { panel, upper, lower, corner: mac.Point { x: mac.ROOM, y: mac.ROOM }, choice, cells: [], strip, screen, scale, frame: screen, layout: core.layout(1, screen.w, screen.h, core.shape(s, false, [0.0; 6])), first: 0, ink, chosen: 0 }
+    dress(p, dark, s)
+    p
+}
+
+priv fn new_pane(view: mac.Obj, root: mac.Obj, ink: u32, s: core.Settings) -> Pane needs { mac.Mac } {
+    // A color that is not solid needs a blur too, or the edges of what is behind it run through the words.
+    let (view, round) = mac.add_glass(view, root, if s.is("background", "color") { "blur" } else { s.of("background") })
+    let ground = mac.new_layer(root)
+    mac.soften(ground)
+    // The glass has an edge of its own.
+    if !is_pure(s) { edge(ground, ink, 0.14) }
+    Pane { view, round, root, ground }
+}
+
+/// Puts a pane at a place, counted from the upper left corner of both.
+priv fn lay(p: Pane, b: core.Box, round: f64, high: f64, corner: mac.Point) needs { mac.Mac } {
+    mac.Mac.set_frame(p.view, mac.Rect { x: corner.x + b.x, y: corner.y + high - b.y - b.h, w: b.w, h: b.h })
+    for l in [p.root, p.ground] { mac.Mac.set_frame(l, mac.Rect { x: 0.0, y: 0.0, w: b.w, h: b.h }) }
+    mac.Mac.set_radius(p.round, round)
+    mac.Mac.set_radius(p.ground, round)
+}
+
+/// Only macOS's glass, with nothing of ours on it unless the user gives it strength. So it looks as the user set it in System Settings. The other kinds of
+/// background don't follow that.
+priv fn is_pure(s: core.Settings) -> bool needs { mac.Mac } { takes_no_color(s) && mac.has_glass() }
+
+priv fn takes_no_color(s: core.Settings) -> bool { s.is("background", "glass") || s.is("background", "frosted") }
+
+/// The color under everything, and whether light words are easier to read on it.
+priv fn ground_color(dark: bool, s: core.Settings) -> (u32, bool) {
+    // Without a color it is that of the Mac. Pure glass takes none.
+    let own: Option<u32> = if takes_no_color(s) { .None } else { core.color_in(s.of("color")) }
+    if own is .Some(c) { (c, core.wants_light(c)) } else { (if dark { 0x1e1e1e } else { 0xf5f5f4 }, dark) }
+}
+
+/// How strong the ground is. It can change without building the panel again.
+fn dress(p: Panel, dark: bool, s: core.Settings) needs { mac.Mac } {
+    let strength = s.points(if is_pure(s) { "strength" } else { "opacity" }) / 100.0
+    mac.at_once() { for pane in [p.upper, p.lower] { paint(pane.ground, ground_color(dark, s).0, strength) } }
+}
+
+fn paint(l: mac.Obj, c: u32, a: f64) needs { mac.Mac } { let k = mac.color(c, a); mac.Mac.set_layer_color(l, k); mac.Mac.release(k) }
+/// The empty room at the edge of every icon, so that what one sees of it lines up.
+priv fn margin(side: f64) -> f64 { side * 0.08 }
+/// A hairline around a layer.
+fn edge(l: mac.Obj, c: u32, a: f64) needs { mac.Mac } { let k = mac.color(c, a); mac.Mac.set_border_color(l, k); mac.Mac.set_border_width(l, 0.5); mac.Mac.release(k) }
+priv fn rect(b: core.Box) -> mac.Rect { mac.Rect { x: b.x, y: b.y, w: b.w, h: b.h } }
+
+/// Pictures and icons that are kept, by window and by app.
+struct Store { icons: Map<i32, u64>, pictures: Map<u32, (u64, u64)> }
+
+/// How full the panel is: cells, and how many of them have words, a picture or an icon.
+@derive(Copy) struct Filled { cells: u64, words: u64, pictures: u64, icons: u64 }
+
+/// Moves the panel to where the user wants it.
+fn place(mut p: Panel, style: Style) needs { mac.Mac } {
+    let l = p.layout
+    let (x, y) = l.spot(p.screen.w, p.screen.h, style.spot)
+    let f = mac.Rect { x: p.screen.x + x, y: p.screen.y + y, w: l.all_w, h: l.all_h }
+    if f.w == p.frame.w && f.h == p.frame.h && f.x == p.frame.x && f.y == p.frame.y { return }
+    p.frame = f
+    if p.panel.is_nil() { return }
+    mac.Mac.set_window_frame(p.panel, mac.with_room(f), false)
+}
+
+/// Puts the rows into the panel, from the line `first` on. The panel may be visible or not.
+fn fill(mut p: Panel, rows: Vec<core.Row>, first: u64, store: Store, style: Style) -> Filled needs { mac.Mac, std.Unsafe } {
+    p.layout = core.layout(rows.len(), p.screen.w, p.screen.h, style.shape)
+    p.first = first
+    let l = p.layout
+    place(mut p, style)
+    // Only as many as this view needs. They are made while the panel is hidden, and stay.
+    while p.cells.len() < l.slots() {
+        let picture = mac.new_layer(p.upper.ground)
+        mac.Mac.set_gravity(picture, mac.ns("resizeAspect"))
+        // Until there is a picture, this is a quiet tile.
+        paint(picture, p.ink, 0.07)
+        edge(picture, p.ink, 0.14)
+        mac.Mac.set_radius(picture, 6.0)
+        mac.Mac.set_clips(picture, true)
+        p.cells.push(Cell { picture, icon: mac.new_layer(p.upper.ground), words: mac.new_layer(p.upper.ground), says: "", shows: 0, badge: 0 })
+    }
+    let out = Filled { cells: 0, words: 0, pictures: 0, icons: 0 }
+    mac.at_once() {
+        lay(p.upper, core.Box { x: l.x, y: 0.0, w: l.w, h: l.h }, l.shape.round, l.all_h, p.corner)
+        mac.Mac.set_hidden(p.lower.view, l.bar.h == 0.0)
+        lay(p.lower, core.Box { x: l.bar.x, y: l.bar.y, w: l.bar.w, h: l.bar.h }, l.bar.round, l.all_h, p.corner)
+        for slot in 0..p.cells.len() {
+            let at = first * l.cols + slot
+            let shown = slot < l.slots() && at < rows.len()
+            mac.Mac.set_hidden(p.cells[slot].picture, !shown || !l.shape.cards)
+            mac.Mac.set_hidden(p.cells[slot].icon, !shown)
+            // Of names that only the chosen app has, `choose` shows the one.
+            mac.Mac.set_hidden(p.cells[slot].words, !shown || l.shape.once)
+            if !shown { continue }
+            out.cells += 1
+            let cell = l.cell(slot)
+            let c = l.shape.room()
+            let room = core.Box { x: cell.x + c.x, y: cell.y + c.y, w: c.w, h: c.h }
+            let picture: u64 = if !l.shape.cards { 0 } else if store.pictures.lookup(rows[at].window) is .Some(k) { k.0 } else { 0 }
+            let icon: u64 = store.icons.lookup(rows[at].pid) ?? 0
+            let box_ = if picture == 0 { room } else { core.fit(rows[at].w, rows[at].h, room) }
+            mac.Mac.set_frame(p.cells[slot].picture, rect(box_))
+            if p.cells[slot].shows != picture { mac.Mac.set_contents(p.cells[slot].picture, mac.obj(picture).some()); paint(p.cells[slot].picture, p.ink, if picture == 0 { 0.07 } else { 0.0 }); p.cells[slot].shows = picture }
+            // The icon: at the left in a list, beside the words of a card, or over them. A card without words has it on its preview.
+            let side = l.shape.icon
+            let low = cell.y + cell.h - (if l.shape.cards { l.shape.inset } else { 0.0 })
+            let ix = if l.shape.list || l.shape.cards && l.shape.text > 0.0 { room.x - margin(side) } else { cell.x + ((cell.w - side) / 2.0).floor() }
+            let iy = if l.shape.list { cell.y + ((cell.h - side) / 2.0).floor() } else if !l.shape.cards { cell.y + (l.shape.inset / 2.0).floor() } else if l.shape.text > 0.0 { low - ((l.shape.text + side) / 2.0).floor() } else { low - side - 6.0 }
+            mac.Mac.set_frame(p.cells[slot].icon, mac.Rect { x: ix, y: iy, w: side, h: side })
+            if p.cells[slot].badge != icon { mac.Mac.set_contents(p.cells[slot].icon, mac.obj(icon).some()); p.cells[slot].badge = icon }
+            // The words, and where they go. Drawn again only if they change.
+            let beside = l.shape.list || l.shape.cards
+            let tx = if beside { room.x + side + 8.0 } else { cell.x + 3.0 }
+            let place = if l.shape.once { l.said_at(slot) } else { core.Box { x: tx, y: if l.shape.list { cell.y + ((cell.h - l.shape.text) / 2.0).floor() } else { low - l.shape.text }, w: if beside { cell.x + cell.w - l.shape.inset - tx } else { cell.w - 6.0 }, h: l.shape.text } }
+            if place.h > 0.0 {
+                mac.Mac.set_frame(p.cells[slot].words, rect(place))
+                let (title, rest) = rows[at].words(l.shape.cards)
+                let says = "${place.w} ${place.h} ${style.font} ${style.weight} ${l.shape.title} $beside $title\n$rest"
+                if p.cells[slot].says != says {
+                    let image = words(title, rest, place, p.scale, p.ink, !beside, l.shape.title, l.shape.rest, style)
+                    mac.Mac.set_contents(p.cells[slot].words, image.some())
+                    if !image.is_nil() { mac.Mac.release(image) }
+                    p.cells[slot].says = says
+                }
+                out.words += 1
+            } else { mac.Mac.set_hidden(p.cells[slot].words, true) }
+            if picture != 0 { out.pictures += 1 }
+            if icon != 0 { out.icons += 1 }
+        }
+    }
+    out
+}
+
+/// A title and, smaller and a little weaker, the subtitle under it.
+priv fn words(title: str, rest: str, b: core.Box, scale: f64, ink: u32, middle: bool, big: f64, small: f64, style: Style) -> mac.Obj needs { mac.Mac, std.Unsafe } {
+    let color = mac.color(ink, 1.0)
+    let weaker = mac.color(ink, 0.68)
+    let low = std.num.max((b.h - (big + small) * 1.3) / 2.0, 0.0)
+    let image = mac.drawn((b.w * scale).to_u64(), (b.h * scale).to_u64()) { c =>
+        mac.write_line(c, title, mac.font_of(style.font, big * scale, style.weight), color, 0.0, (low + small * 1.3 + big * 0.3) * scale, b.w * scale, middle)
+        if small > 0.0 { mac.write_line(c, rest, mac.font_of(style.font, small * scale, 0.0), weaker, 0.0, (low + small * 0.33) * scale, b.w * scale, middle) }
+    }
+    mac.Mac.release(color)
+    mac.Mac.release(weaker)
+    image
+}
+
+/// Marks a row as chosen. It has to be visible. With `glide`, the mark moves to the next cell. Further away it jumps,
+/// because a mark that crosses the whole panel is harder to follow.
+fn choose(mut p: Panel, at: u64, glide: bool) needs { mac.Mac } {
+    let slot = at - p.first * p.layout.cols
+    let (b, round) = p.layout.mark(slot)
+    let near = p.layout.beside(p.chosen, slot)
+    p.chosen = slot
+    mac.at_once() {
+        mac.Mac.set_radius(p.choice, round)
+        if p.layout.shape.once { for i in 0..p.cells.len() { mac.Mac.set_hidden(p.cells[i].words, i != slot) } }
+    }
+    if glide && near { mac.gliding(GLIDE) { mac.Mac.set_frame(p.choice, rect(b)) } } else { mac.at_once() { mac.Mac.set_frame(p.choice, rect(b)) } }
+}
+
+fn show_panel(p: Panel, clear: bool) needs { mac.Mac } {
+    if clear { mac.Mac.set_window_alpha(p.panel, 1.0); mac.Mac.ignore_mouse(p.panel, false) } else { mac.Mac.show(p.panel) }
+    mac.Mac.flush(mac.Mac.transaction_class())
+}
+
+fn hide_panel(p: Panel, clear: bool) needs { mac.Mac } {
+    if clear { mac.Mac.set_window_alpha(p.panel, 0.0); mac.Mac.ignore_mouse(p.panel, true) } else { mac.Mac.hide(p.panel, 0) }
+    mac.Mac.flush(mac.Mac.transaction_class())
+}

@@ -1,0 +1,58 @@
+/// What Aorta says to Spotify, as text. Sign-in is the way for apps without a secret (PKCE).
+namespace core
+
+pub const SCOPES: str = "user-read-playback-state user-modify-playback-state"
+/// Spotify wants the address that is registered for the Client ID. The port may differ, the rest may not.
+pub const SIGN_IN_PORT: u16 = 43821
+pub const SIGN_IN_PATH: str = "/login"
+pub fn sign_in_back() -> str { "http://127.0.0.1:$SIGN_IN_PORT$SIGN_IN_PATH" }
+
+/// base64 for addresses, without "=" at the end.
+pub fn base64url(bytes: [u8]) -> str {
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    let out = ""
+    let i: u64 = 0
+    while i < bytes.len() {
+        let left = std.num.min(bytes.len() - i, 3u64)
+        let n = bytes[i].to_u64() << 16
+        if left > 1 { n = n | bytes[i + 1].to_u64() << 8 }
+        if left > 2 { n = n | bytes[i + 2].to_u64() }
+        for k in 0..left + 1 { let at = (n >> (18 - 6 * k).to_u32()) & 63; out = "$out${letters[at..at + 1]}" }
+        i += 3
+    }
+    out
+}
+
+/// Text inside an address or a form.
+pub fn escaped(text: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = ""
+    for i in 0..text.len() {
+        let c = text.byte(i).to_u64()
+        if c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 45 || c == 46 || c == 95 || c == 126 { out = "$out${text[i..i + 1]}" }
+        else { out = "$out%${hex[c / 16..c / 16 + 1]}${hex[c % 16..c % 16 + 1]}" }
+    }
+    out
+}
+
+pub fn form(parts: Vec<(str, str)>) -> str {
+    let out: Vec<str> = []
+    for p in parts { out.push("${p.0}=${escaped(p.1)}") }
+    std.text.join(out, "&")
+}
+
+/// The first line that a browser sends, such as "GET /login?code=abc&state=xyz HTTP/1.1". Gives the code only if the
+/// state is ours, so that no other page can sign in for the user. None if this is another request, "" if the user said no.
+pub fn code_in(line: str, state: str) -> Option<str> {
+    let start = "GET $SIGN_IN_PATH?"
+    if !line.starts_with(start) { return .None }
+    let rest = line[start.len()..line.len()].clone()
+    let code = ""
+    let ours = false
+    for one in rest.split("&") {
+        let part = one.split(" ")[0].clone()
+        if part.starts_with("code=") { code = part[5..part.len()].clone() }
+        if part == "state=$state" { ours = true }
+    }
+    if ours && !state.is_empty() { .Some(code) } else { .None }
+}

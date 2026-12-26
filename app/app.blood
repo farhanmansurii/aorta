@@ -1,0 +1,591 @@
+/// Aorta itself: one loop on the main thread that sleeps until a key, the pointer or a note wakes it. It only
+/// uses what the other threads left for it, so a frozen app can't hold it up.
+namespace aorta
+
+/// What Aorta was started with. `wait` is how long a held Cmd+Tab waits before the panel shows (S10.6).
+struct Options { wait: u64, clear: bool, made_up: u64, hang: bool, plain: bool, marks: i32 }
+
+struct App {
+    app: mac.Obj, mail: u64, keys: u64, worker: u64, pictures: u64, going: mac.Obj
+    options: Options, panels: Vec<Panel>, on: u64, shown: bool
+    dark: bool, book: core.Book, rows: Vec<core.Row>, choice: core.Choice, store: Store
+    /// Windows and apps that are being told, until the note that all are.
+    windows: Vec<core.Window>, programs: Vec<core.Program>, order: Vec<u32>
+    /// News came while the panel was open. The list stays still until it closes.
+    stale: bool, check_at: u64, front_at: u64
+    settings: core.Settings, style: Style, menu: Menu, player: Option<Player>
+    /// The bundle name of each app, and the apps that the user's list keeps out.
+    bundles: Map<i32, str>, hidden: Vec<i32>
+    /// The user closed or quit something in the open panel, so the list may change under it. When to look what came of it.
+    live: bool, look_at: u64, prefs: Prefs, spotify: u64, spotify_says: str, stats: Stats
+     pressed: mac.Note, ready: bool, openings: u64
+}
+
+fn start_app(move options: Options) -> App needs { mac.Mac, Own, std.Unsafe } {
+    let app = mac.Mac.app(mac.Mac.app_class())
+    let _ = mac.Mac.set_policy(app, 1)
+    mac.Mac.finish_launching(app)
+    // Without this, macOS slows down programs that have no window to show. The Mac may still go to sleep.
+    let _ = mac.Mac.retain(mac.Mac.stay_awake(mac.Mac.process(mac.Mac.process_class()), 0xff_00ef_ffff, mac.ns("Cmd+Tab has to answer at once")))
+    let mail = mac.new_mail(true)
+    let settings = if options.plain { core.Settings.new() } else { saved_settings() }
+    let a = App {
+        app, mail, keys: 0, worker: 0, pictures: 0, going: mac.Mac.new_queue(c"aorta.go", 0)
+        options, panels: [], on: 0, shown: false
+        dark: false, book: core.Book.new(), rows: [], choice: core.Choice.new(), store: Store { icons: Map.new<i32, u64>(), pictures: Map.new<u32, (u64, u64)>() }
+        windows: [], programs: [], order: [], stale: false, check_at: 0, front_at: 0, pressed: mac.EMPTY, ready: false, openings: 0
+        settings, style: Style { shape: core.shape(core.Settings.new(), false, [0.0; 6]), spot: "center", font: "", weight: 0.23 }, menu: Menu { item: mac.NIL, ears: mac.NIL, entries: [] }, player: .None
+        bundles: Map.new<i32, str>(), hidden: [], live: false, look_at: 0, prefs: no_prefs(), spotify: 0, spotify_says: "", stats: no_stats()
+    }
+    measure(mut a, true)
+    a.stats.next = 0
+    build_panels(mut a)
+    a.worker = start_worker(Own.worker_thread().raw(), mail)
+    // The panels of the test need no menu.
+    if a.options.marks < 0 && a.options.made_up == 0 { a.menu = new_menu(mail) }
+    hear(mail, a.worker)
+    if a.settings.is("connected", "yes") { go_on_with_spotify(mut a) }
+    a
+}
+
+/// The object that macOS tells about apps, Spaces and screens.
+priv fn hear(mail: u64, worker: u64) needs { mac.Mac, Own } {
+    let cls = mac.or_nil(mac.Mac.class_pair(mac.Mac.object_class(), c"AortaEars", 0))
+    let _ = mac.Mac.class_field(cls, c"mail", 8, 3, c"Q")
+    let _ = mac.Mac.class_field(cls, c"worker", 8, 3, c"Q")
+    let _ = mac.Mac.class_method(cls, mac.Mac.sel(c"heard:"), Own.on_heard().raw(), c"v@:@")
+    mac.Mac.class_ready(cls)
+    let ears = mac.Mac.new(cls)
+    let _ = mac.Mac.set_field(ears, c"mail", mail)
+    let _ = mac.Mac.set_field(ears, c"worker", worker)
+    let center = mac.Mac.workspace_center(mac.Mac.workspace(mac.Mac.workspace_class()))
+    for name in ["NSWorkspaceDidActivateApplicationNotification", "NSWorkspaceDidLaunchApplicationNotification", "NSWorkspaceDidTerminateApplicationNotification", "NSWorkspaceActiveSpaceDidChangeNotification", "NSWorkspaceDidHideApplicationNotification", "NSWorkspaceDidUnhideApplicationNotification", "NSWorkspaceDidWakeNotification"] {
+        mac.Mac.observe(center, ears, mac.Mac.sel(c"heard:"), mac.ns(name), 0)
+    }
+    mac.Mac.observe(mac.Mac.center(mac.Mac.center_class()), ears, mac.Mac.sel(c"heard:"), mac.ns("NSApplicationDidChangeScreenParametersNotification"), 0)
+    // Music and Spotify tell everyone what they play. That needs no permission, and nothing has to be asked again and again.
+    let _ = mac.Mac.class_method(cls, mac.Mac.sel(c"music:"), Own.on_music().raw(), c"v@:@")
+    for name in players() { mac.Mac.observe_world(mac.Mac.center(mac.Mac.world_class()), ears, mac.Mac.sel(c"music:"), mac.ns(name.0), 0, 4) }
+}
+
+/// Who says what plays, and the app behind it.
+priv fn players() -> Vec<(str, str)> { [("com.apple.Music.playerInfo", "com.apple.Music"), ("com.spotify.client.PlaybackStateChanged", "com.spotify.client")] }
+
+priv fn real_in(info: mac.Obj, name: str) -> f64 needs { mac.Mac } {
+    let .Some(n) = mac.Mac.get(info, mac.ns(name)) else { return 0.0 }
+    if mac.Mac.type_of(n) == mac.Mac.number_type() { std.num.max(mac.Mac.real(n), 0.0) } else { 0.0 }
+}
+/// How long a song is and how far, in ms, in one word. The lower half is 0 if nobody knows how far.
+fn song_time(length: f64, reached: Option<f64>) -> u64 {
+    let most: f64 = 4_000_000_000.0
+    std.num.min(length, most).to_u64() << 32 | (if reached is .Some(r) { std.num.min(r, most).to_u64() + 1 } else { 0 })
+}
+
+@c_fn("aorta_music")
+pub fn music(this: mac.Obj, _cmd: mac.Obj, news: mac.Obj) {
+    provide { std.Unsafe } { provide { mac.Mac } {
+        let mail: u64 = 0
+        let _ = mac.Mac.get_field(this, c"mail", mut mail)
+        let .Some(info) = mac.Mac.note_info(news) else { return }
+        let from = mac.text_of(mac.Mac.note_name(news))
+        let bundle: str = ""
+        for p in players() { if p.0 == from { bundle = p.1.clone() } }
+        let state = mac.words_in(mac.or_nil(mac.Mac.get(info, mac.ns("Player State"))))
+        let _ = mac.post(mail, mac.Note {
+            kind: PLAYER, a: if state == "Playing" { 1 } else if state == "Paused" { 0 } else { 2 }
+            b: kept(mac.ns(mac.words_in(mac.or_nil(mac.Mac.get(info, mac.ns("Name")))))), c: kept(mac.ns(mac.words_in(mac.or_nil(mac.Mac.get(info, mac.ns("Artist"))))))
+            d: kept(mac.ns(bundle)), g: song_time(real_in(info, "Duration") + real_in(info, "Total Time"), if mac.Mac.get(info, mac.ns("Playback Position")) is .Some(_) { .Some(real_in(info, "Playback Position") * 1000.0) } else { .None }), ..mac.EMPTY
+        })
+    } }
+}
+
+@c_fn("aorta_heard")
+pub fn heard(this: mac.Obj, _cmd: mac.Obj, news: mac.Obj) {
+    provide { std.Unsafe } { provide { mac.Mac } {
+        let mail: u64 = 0
+        let worker: u64 = 0
+        let _ = mac.Mac.get_field(this, c"mail", mut mail)
+        let _ = mac.Mac.get_field(this, c"worker", mut worker)
+        let name = mac.text_of(mac.Mac.note_name(news))
+        if name == "NSApplicationDidChangeScreenParametersNotification" { let _ = mac.post(mail, note(SCREENS, 0, 0)); return }
+        if name == "NSWorkspaceDidActivateApplicationNotification" {
+            if mac.Mac.note_info(news) is .Some(info) {
+                if mac.Mac.get(info, mac.ns("NSWorkspaceApplicationKey")) is .Some(app) { let _ = mac.post(worker, note(LOOK_AT, mac.Mac.pid_of(app).to_u64(), 0)) }
+            }
+            return
+        }
+        let changed = name == "NSWorkspaceDidLaunchApplicationNotification" || name == "NSWorkspaceDidTerminateApplicationNotification"
+        let _ = mac.post(worker, note(if changed { PROGRAMS_CHANGED } else { LOOK_AT_ALL }, 0, 0))
+        let _ = mac.post(worker, note(WHO_IS_IN_FRONT, 0, 0))
+    } }
+}
+
+fn build_panels(mut a: App) needs { mac.Mac, std.Unsafe } {
+    for p in a.panels { mac.Mac.close(p.panel); mac.Mac.release(p.panel) }
+    a.panels.clear()
+    a.prefs.preview.clear()
+    a.on = 0
+    a.dark = mac.is_dark()
+    let list = mac.Mac.screens(mac.Mac.screen_class())
+    for i in 0..mac.Mac.count(list) {
+        let s = mac.Mac.at(list, i)
+        a.panels.push(build_panel(mac.Mac.frame(s), mac.Mac.backing(s), a.dark, a.options.clear, a.settings))
+    }
+    refresh(mut a)
+}
+
+/// Fills every hidden panel with what is known now.
+fn refresh(mut a: App) needs { mac.Mac, std.Unsafe } {
+    // The user may have changed the look since.
+    if mac.is_dark() != a.dark { build_panels(mut a); if a.prefs.is_open() { fill_window(mut a) }; return }
+    a.stale = false
+    a.rows = listed(mut a)
+    a.style = style_of(a)
+    for p in mut a.panels { let _ = fill(mut p, a.rows, 0, a.store, a.style); fill_strip(mut p, a.player, player_icon(a.player, a.bundles, a.store), a.stats.said, a.style) }
+    sample(mut a)
+    // Lays the layers out now, so that the shortcut finds nothing left to do.
+    mac.Mac.flush(mac.Mac.transaction_class())
+}
+
+/// The rows that the settings ask for.
+priv fn listed(mut a: App) -> Vec<core.Row> {
+    a.hidden.clear()
+    // Made-up apps are in nobody's list.
+    if a.options.made_up == 0 { for p in a.book.programs { if a.settings.hides(a.bundles.lookup(p.pid) ?? "") { a.hidden.push(p.pid) } } }
+    a.book.listed(a.settings.is("view", "icons"), a.settings.is("empty", "yes"), a.hidden)
+}
+priv fn style_of(a: App) -> Style needs { mac.Mac, std.Unsafe } {
+    let s = a.settings
+    Style { shape: core.shape(s, s.is("music", "yes") && a.player is .Some(_), widths(s, a.stats)), spot: s.of("position"), font: s.of("font"), weight: if s.is("weight", "bold") { 0.4 } else if s.is("weight", "semibold") { 0.3 } else if s.is("weight", "regular") { 0.0 } else { 0.23 } }
+}
+priv fn player_icon(player: Option<Player>, bundles: Map<i32, str>, store: Store) -> u64 {
+    if player is .Some(now) { if now.cover != 0 { return now.cover }; for pid in bundles.keys_view() { if (bundles.lookup(pid) ?? "") == now.bundle { return store.icons.lookup(pid) ?? 0 } } }
+    0
+}
+/// Where a quick tap goes. If the app in front is hidden from the list, the first row is the last window.
+priv fn start_row(a: App) -> u64 { if a.hidden.contains(a.book.front) { 0 } else { a.book.start(a.rows) } }
+
+/// The list or the look changed while the panel is open. The chosen row stays chosen.
+priv fn relist(mut a: App) needs { mac.Mac, Own, std.Unsafe } {
+    a.stale = false
+    let window: u32 = 0
+    let pid: i32 = 0
+    if a.choice.at < a.rows.len() { window = a.rows[a.choice.at].window; pid = a.rows[a.choice.at].pid }
+    a.rows = listed(mut a)
+    a.style = style_of(a)
+    let at = a.choice.at
+    for i in 0..a.rows.len() { if a.rows[i].pid == pid { at = i; if a.rows[i].window == window { break } } }
+    let _ = fill(mut a.panels[a.on], a.rows, 0, a.store, a.style)
+    fill_strip(mut a.panels[a.on], a.player, player_icon(a.player, a.bundles, a.store), a.stats.said, a.style)
+    a.choice.relisted(at, a.rows.len(), a.panels[a.on].layout.cols)
+    // A mark that glides over cells that just moved would only confuse.
+    a.panels[a.on].chosen = std.u64.MAX / 2
+    if a.shown { scroll(mut a) }
+    want_pictures(mut a, 10_000_000_000)
+}
+
+/// Changes a setting, keeps it, and shows it.
+fn change_setting(mut a: App, key: str, value: str) needs { mac.Mac, Own, std.Unsafe } {
+    if !a.settings.set(key, value) { return }
+    if !a.options.plain { keep_setting(key, value) }
+    if key == "view" {
+        if value == "windows" { if !mac.Mac.may_capture() { let _ = mac.Mac.ask_capture() } } else { drop_all_pictures(mut a) }
+    }
+    if a.choice.open { relist(mut a) } else if key == "background" || key == "color" || key == "highlight" { build_panels(mut a) } else if key == "opacity" || key == "strength" { for p in a.panels { dress(p, a.dark, a.settings) }; for p in a.prefs.preview { dress(p, a.dark, a.settings) } } else {
+        refresh(mut a)
+    }
+    if a.prefs.is_open() && !a.prefs.busy { fill_page(mut a) }
+    if a.settings.is("view", "windows") { want_pictures(mut a, 0) }
+    // A slider that moves changes nothing in the menu.
+    if !a.prefs.busy || a.prefs.held is .None { write_menu(mut a) }
+    tell_letters(a)
+}
+
+priv fn write_menu(mut a: App) needs { mac.Mac, std.Unsafe } {
+    let apps: Vec<(str, str)> = []
+    for p in a.book.programs { let b = a.bundles.lookup(p.pid) ?? ""; if !b.is_empty() && !apps.any({ x => x.0 == b }) { apps.push((b, p.name.clone())) } }
+    if !a.menu.item.is_nil() { fill_menu(mut a.menu, a.settings, apps) }
+}
+
+/// The filter has to know which letters are ours before the key comes.
+fn tell_letters(a: App) needs { std.Unsafe } { take_letters(a.keys, if a.settings.is("letters", "yes") { a.book.letters(a.hidden) } else { 0 }) }
+
+/// One turn of the loop.
+fn turn(mut a: App) needs { mac.Mac, Own, std.Unsafe } {
+    let pool = mac.Mac.pool_push()
+    let changed = false
+    while mac.take(a.mail) is .Some(n) {
+        if n.kind == PRESS || n.kind == RELEASE || n.kind == CANCEL || n.kind == JUMP {
+            // The list may have changed in this same turn.
+            if changed && !a.choice.open { refresh(mut a); changed = false }
+            if n.kind == JUMP { jump(mut a, n.a) } else { key(mut a, n) }
+        } else if hear_note(mut a, n) { changed = true }
+    }
+    if changed { a.stale = true }
+    if a.stale && !a.choice.open { refresh(mut a) } else if a.stale && a.live { relist(mut a) }
+    let now = mac.now()
+    if a.look_at != 0 && now >= a.look_at { a.look_at = 0; let _ = mac.post(a.worker, note(LOOK_AT_ALL, 0, 0)) }
+    if a.choice.open && !a.shown && now >= a.choice.shows_at(a.options.wait) { show(mut a) }
+    if a.choice.open && now >= a.check_at {
+        a.check_at = now + 250_000_000
+        if a.choice.checked(mac.Mac.flags_now(0) & core.COMMAND != 0) { do_it(mut a, a.choice.take(.Release, 0, 0, 0, now)); let_keys_go(a.keys) }
+    }
+    if a.stats.next != 0 && now >= a.stats.next { tick(mut a, false) }
+    if a.front_at != 0 && now >= a.front_at { a.front_at = 0; let _ = mac.post(a.worker, note(WHO_IS_IN_FRONT, 0, 0)) }
+    // Sleep until the next thing that has a time.
+    let next = now + 60_000_000_000
+    if a.choice.open { next = a.check_at; if !a.shown { next = std.num.min(next, a.choice.shows_at(a.options.wait)) } }
+    if a.front_at != 0 { next = std.num.min(next, a.front_at) }
+    if a.look_at != 0 { next = std.num.min(next, a.look_at) }
+    if a.stats.next != 0 { next = std.num.min(next, a.stats.next) }
+    if a.prefs.is_open() { next = std.num.min(next, now + 500_000_000) }
+    let seconds = if next > now { (next - now).to_f64() / 1_000_000_000.0 } else { 0.0 }
+    let e = mac.or_nil(mac.Mac.next_event(a.app, std.u64.MAX, mac.Mac.soon(mac.Mac.date_class(), seconds), mac.ns("kCFRunLoopDefaultMode"), true))
+    if !e.is_nil() {
+        let kind = mac.Mac.kind(e)
+        if a.shown && (kind == 5 || kind == 1) { point(mut a, e, kind == 1) }
+        if kind != 15 && !prefs_take(mut a, e, kind) { mac.Mac.dispatch(a.app, e) }
+    }
+    follow_window(mut a)
+    mac.Mac.pool_pop(pool)
+}
+
+/// Something about apps and windows. True if the list has to be written again.
+priv fn hear_note(mut a: App, n: mac.Note) -> bool needs { mac.Mac, Own, std.Unsafe } {
+    let pid = n.a.to_i32()
+    // A made-up list stays as it is.
+    if a.ready && a.options.made_up > 0 && n.kind != SCREENS { return false }
+    if n.kind == PROGRAM { a.programs.push(core.Program { pid, name: text_and_release(n.b) }); a.bundles.insert(pid, text_and_release(n.c)); return false }
+    if n.kind == PROGRAMS {
+        drop_icons(mut a)
+        a.book.running(move std.mem.take(mut a.programs))
+        let _ = listed(mut a)
+        write_menu(mut a)
+        tell_letters(a)
+        return true
+    }
+    if n.kind == CHANGED { control_changed(mut a, n.a.to_i64()); return false }
+    if n.kind == SPOTIFY_IS {
+        a.spotify_says = text_and_release(n.b)
+        if n.a == 1 { change_setting(mut a, "connected", "yes"); if a.spotify != 0 { let _ = mac.post(a.spotify, note(SPOTIFY_LOOK, 0, 0)) } }
+        if a.prefs.is_open() { fill_page(mut a); mac.Mac.come_forward(a.app, true) }
+        return false
+    }
+    if n.kind == DISK_IS {
+        if n.a > 0 { a.stats.said[core.DISK].text = core.disk_text(n.a) }
+        mac.at_once() { for p in mut a.panels { fill_numbers(mut p, a.stats.said) } }
+        return false
+    }
+    if n.kind == CHOSEN { menu_chosen(mut a, n.a); return false }
+    if n.kind == COLORED { change_setting(mut a, "color", core.color_text(n.a.to_u32())); return false }
+    if n.kind == PLAYER {
+        let title = text_and_release(n.b)
+        let artist = text_and_release(n.c)
+        let bundle = text_and_release(n.d)
+        let had = a.player is .Some(_)
+        let linked = a.settings.is("connected", "yes")
+        // With a connection, only Spotify itself is asked, or two would tell different things. News from before a sign-out is too late.
+        if linked != (n.f == 1 || n.a == 3) { if n.e != 0 { mac.Mac.release(mac.obj(n.e)) }; return false }
+        if n.a == 3 { set_plays(mut a, false) } else {
+            // The layer holds the cover it shows.
+            let (length, reached) = (n.g >> 32, n.g & 0xffff_ffff)
+            // Music does not say how far a song is. So we count from its start.
+            let was = if reached > 0 { reached - 1 } else if a.player is .Some(old) { if old.title == title && old.artist == artist { old.reached() } else { 0 } } else { 0 }
+            a.player = drop_player(a.player)
+            if n.a != 2 && !title.is_empty() { a.player = .Some(Player { bundle, title, artist, plays: n.a == 1, cover: n.e, length, was, at: mac.now() }) } else if n.e != 0 { mac.Mac.release(mac.obj(n.e)) }
+        }
+        // The bar itself stays, so only its words and buttons change.
+        if had == (a.player is .Some(_)) {
+            for p in mut a.panels { fill_strip(mut p, a.player, player_icon(a.player, a.bundles, a.store), a.stats.said, a.style) }
+            mac.Mac.flush(mac.Mac.transaction_class())
+            return false
+        }
+        // An open panel keeps its size, and shows the player the next time.
+        return true
+    }
+    if n.kind == WINDOW {
+        let place: core.Place = if n.f == 1 { .Elsewhere } else if n.f == 2 { .Minimized } else { .Here }
+        a.windows.push(core.Window { id: n.b.to_u32(), pid, title: text_and_release(n.c), w: n.d.to_f64(), h: n.e.to_f64(), place })
+        return false
+    }
+    if n.kind == WINDOWS {
+        a.book.has(pid, a.windows)
+        a.windows.clear()
+        drop_pictures(mut a)
+        return true
+    }
+    if n.kind == FOCUS {
+        if a.book.focused(pid, n.b.to_u32(), n.c) { return true }
+        a.front_at = mac.now() + core.SETTLE
+        return false
+    }
+    if n.kind == ORDER { a.order.push(n.a.to_u32()); return false }
+    if n.kind == ICON {
+        if a.store.icons.lookup(pid) is .Some(old) { mac.Mac.release(mac.obj(old)) }
+        a.store.icons.insert(pid, n.b)
+        return true
+    }
+    if n.kind == PICTURE {
+        let id = n.a.to_u32()
+        // It was asked for in another view.
+        if !a.settings.is("view", "windows") { mac.Mac.release(mac.obj(n.b)); return false }
+        // The layers hold what they show, so the old one can go at once.
+        let old = a.store.pictures.lookup(id)
+        a.store.pictures.insert(id, (n.b, mac.now()))
+        if a.shown { let _ = fill(mut a.panels[a.on], a.rows, a.panels[a.on].first, a.store, a.style) }
+        if old is .Some(o) { mac.Mac.release(mac.obj(o.0)) }
+        return true
+    }
+    if n.kind == SCREENS {
+        if a.choice.open { do_it(mut a, .Cancel); a.choice = core.Choice.new(); let_keys_go(a.keys) }
+        build_panels(mut a)
+        return false
+    }
+    if n.kind == READY {
+        for id in a.order { a.book.lift(id) }
+        a.order.clear()
+        a.ready = true
+        if a.options.made_up > 0 { make_up(mut a) }
+        refresh(mut a)
+        want_pictures(mut a, 0)
+        mark(a.options.marks, "ready rows=${a.rows.len()} cells=${a.panels[0].layout.slots()} keys=${a.keys != 0}\n")
+        return true
+    }
+    false
+}
+
+priv fn text_and_release(raw: u64) -> str needs { mac.Mac, std.Unsafe } {
+    if raw == 0 { return "" }
+    let out = mac.text_of(mac.obj(raw))
+    mac.Mac.release(mac.obj(raw))
+    out
+}
+
+/// Lets go of the icons of apps that ended. A layer that still shows one holds it itself.
+priv fn drop_icons(mut a: App) needs { mac.Mac } {
+    let gone: Vec<i32> = []
+    for pid in a.store.icons.keys_view() { if !a.programs.any({ p => p.pid == pid }) { gone.push(pid) } }
+    for pid in gone { let _ = a.bundles.remove(pid); if a.store.icons.remove(pid) is .Some(raw) { mac.Mac.release(mac.obj(raw)) } }
+}
+
+priv fn drop_all_pictures(mut a: App) needs { mac.Mac } {
+    for id in a.store.pictures.keys_view() { if a.store.pictures.lookup(id) is .Some(k) { mac.Mac.release(mac.obj(k.0)) } }
+    a.store.pictures = Map.new<u32, (u64, u64)>()
+}
+
+/// Lets go of the pictures of windows that are gone.
+priv fn drop_pictures(mut a: App) needs { mac.Mac } {
+    let gone: Vec<u32> = []
+    for id in a.store.pictures.keys_view() { if !a.book.windows.any({ w => w.id == id }) { gone.push(id) } }
+    for id in gone { if a.store.pictures.remove(id) is .Some(k) { mac.Mac.release(mac.obj(k.0)) } }
+}
+
+/// A key from the filter.
+priv fn key(mut a: App, n: mac.Note) needs { mac.Mac, Own, std.Unsafe } {
+    let what: core.Note = if n.kind == RELEASE { .Release } else if n.kind == CANCEL { .Cancel } else { .Press { key: core.key_of(n.a), back: n.d != 0 } }
+    if !a.choice.open {
+        if a.panels.is_empty() { return }
+        a.on = pointed(a)
+        a.pressed = n
+        a.live = false
+    }
+    // A held Q must not quit one app after the other. Only what moves may repeat.
+    if n.kind == PRESS && n.e != 0 { match core.key_of(n.a) { .Tab | .Back | .Left | .Right | .Up | .Down => {}, _ => { return } } }
+    let act = a.choice.take(what, a.rows.len(), a.panels[a.on].layout.cols, start_row(a), mac.now())
+    do_it(mut a, act)
+    // After a number, Cmd is still down, but the keys are not ours any more.
+    if act is .Go(_) && n.kind == PRESS { let_keys_go(a.keys) }
+}
+
+/// The panel of the screen with the pointer.
+fn pointed(a: App) -> u64 needs { mac.Mac } {
+    let m = mac.Mac.mouse(mac.Mac.event_class())
+    for i in 0..a.panels.len() {
+        let f = a.panels[i].screen
+        if m.x >= f.x && m.x < f.x + f.w && m.y > f.y && m.y <= f.y + f.h { return i }
+    }
+    0
+}
+
+priv fn do_it(mut a: App, act: core.Act) needs { mac.Mac, Own, std.Unsafe } {
+    match act {
+        .Open => {
+            a.check_at = mac.now() + 250_000_000
+            if a.options.wait == 0 { show(mut a) }
+        }
+        .Move => { if a.shown { scroll(mut a) } else { show(mut a) } }
+        .Go(at) => { close(mut a); go(mut a, at) }
+        .Cancel => close(mut a)
+        .Quit(at) => { if app_at(a, at) is .Some(app) { let _ = mac.Mac.ask_to_quit(app); changes_soon(mut a) } }
+        .Hide(at) => { if app_at(a, at) is .Some(app) { let _ = mac.Mac.hide_app(app); changes_soon(mut a) } }
+        .Close(at) => to_window(mut a, at, TO_CLOSE)
+        .Minimize(at) => to_window(mut a, at, TO_SHRINK)
+        .View => { let next = a.settings.after("view"); change_setting(mut a, "view", next) }
+        .Music(i) => music_button(mut a, i)
+        // The search is ready in `core`, but not here.
+        .Nothing | .Find => {}
+    }
+}
+
+/// Back, play and on, of Spotify or of whatever plays on this Mac.
+priv fn music_button(mut a: App, i: u64) needs { mac.Mac, std.Unsafe } {
+    let plays = false
+    let linked = a.spotify != 0 && a.settings.is("connected", "yes")
+    if a.player is .Some(now) { plays = now.plays }
+    else if i != 1 { return }
+    // Nothing is known to play. The key of the keyboard would start Apple Music, so a Spotify app comes first.
+    else if !linked && open_spotify() { return }
+    if !linked { mac.press_media(if i == 0 { 18 } else if i == 1 { 16 } else { 17 }); return }
+    let _ = mac.post(a.spotify, note(SPOTIFY_DO, i, if plays { 1 } else { 0 }))
+    // The button answers at once, and Spotify a moment later.
+    if i == 1 { set_plays(mut a, !plays); for p in mut a.panels { fill_strip(mut p, a.player, player_icon(a.player, a.bundles, a.store), a.stats.said, a.style) } }
+}
+priv fn set_plays(mut a: App, plays: bool) needs { mac.Mac } {
+    let next: Option<Player> = .None
+    if a.player is .Some(old) { next = .Some(Player { bundle: old.bundle.clone(), title: old.title.clone(), artist: old.artist.clone(), plays, cover: old.cover, length: old.length, was: old.reached(), at: mac.now() }) }
+    a.player = next
+}
+
+priv fn app_at(a: App, at: u64) -> Option<mac.Obj> needs { mac.Mac } { if a.options.made_up > 0 || at >= a.rows.len() { .None } else { mac.Mac.running_with(mac.Mac.running_class(), a.rows[at].pid) } }
+/// An app may take its time to answer, so another thread asks it.
+priv fn to_window(mut a: App, at: u64, what: u64) needs { mac.Mac, Own, std.Unsafe } {
+    if a.options.made_up > 0 || at >= a.rows.len() || a.rows[at].window == 0 { return }
+    mac.Mac.run_on(a.going, what << 60 | a.rows[at].pid.to_u64() << 32 | a.rows[at].window.to_u64(), Own.on_go())
+    changes_soon(mut a)
+}
+/// Apps don't tell when a window closes, so we look a moment later.
+priv fn changes_soon(mut a: App) needs { mac.Mac } { a.live = true; a.look_at = mac.now() + 400_000_000 }
+
+/// The right Cmd and a letter.
+priv fn jump(mut a: App, letter: u64) needs { mac.Mac, Own, std.Unsafe } {
+    let .Some(pid) = a.book.by_letter(letter, a.hidden) else { return }
+    let id: u32 = 0
+    for w in a.book.windows { if w.pid == pid { id = w.id; break } }
+    go_to(mut a, pid, id)
+}
+
+priv fn scroll(mut a: App) needs { mac.Mac, std.Unsafe } {
+    let first = a.panels[a.on].layout.scrolled(a.panels[a.on].first, a.choice.at)
+    let other = first != a.panels[a.on].first
+    if other { let _ = fill(mut a.panels[a.on], a.rows, first, a.store, a.style) }
+    // The panel opens with everything in its place.
+    let glide = a.shown && !other && !mac.Mac.less_motion(mac.Mac.workspace(mac.Mac.workspace_class()))
+    if a.rows.len() > 0 { choose(mut a.panels[a.on], a.choice.at, glide) }
+}
+
+priv fn show(mut a: App) needs { mac.Mac, Own, std.Unsafe } {
+    let begun = mac.now()
+    scroll(mut a)
+    show_panel(a.panels[a.on], a.options.clear)
+    a.shown = true
+    a.openings += 1
+    let done = mac.now()
+    if a.options.marks >= 0 {
+        // Numbers of this opening for the test. Asking again changes nothing, because all is there already.
+        let f = fill(mut a.panels[a.on], a.rows, a.panels[a.on].first, a.store, a.style)
+        let pids: Vec<str> = []
+        for r in a.rows { if r.window != 0 { pids.push("${r.pid}") } }
+        mark(a.options.marks, "open sent=${a.pressed.b} filter=${a.pressed.c} main=$begun done=$done rows=${a.rows.len()} cells=${f.cells} words=${f.words} pictures=${f.pictures} icons=${f.icons} off=${times_off(a.keys)} pids=${std.text.join(pids, ",")}\n")
+    }
+    // Only now, when the panel is there, new numbers and pictures, and what plays.
+    tick(mut a, true)
+    if a.spotify != 0 && a.settings.is("connected", "yes") { let _ = mac.post(a.spotify, note(SPOTIFY_LOOK, 0, 0)) }
+    want_pictures(mut a, 10_000_000_000)
+}
+
+priv fn close(mut a: App) needs { mac.Mac, std.Unsafe } {
+    if a.shown { hide_panel(a.panels[a.on], a.options.clear) }
+    a.shown = false
+    a.stats.next = 0
+    // `choice` is closed already, so the settings window gets its panel back.
+    sample(mut a)
+    if a.panels[a.on].first != 0 { a.stale = true }
+    // The test wants to know what a main thread that hangs does to the rest of the Mac (S12.6).
+    if a.options.hang { a.options.hang = false; mark(a.options.marks, "hang begins\n"); let _ = mac.Mac.sleep_us(3_000_000); mark(a.options.marks, "hang ends\n") }
+    // Whatever nobody told us about is found now.
+    let _ = mac.post(a.worker, note(LOOK_AT_ALL, 0, 0))
+}
+
+priv fn go(mut a: App, at: u64) needs { mac.Mac, Own, std.Unsafe } {
+    if a.options.made_up > 0 || at >= a.rows.len() { return }
+    let pid = a.rows[at].pid
+    let id = a.rows[at].window
+    go_to(mut a, pid, id)
+}
+priv fn go_to(mut a: App, pid: i32, id: u32) needs { mac.Mac, Own, std.Unsafe } {
+    a.book.switched(pid, id, mac.now())
+    a.front_at = mac.now() + core.SETTLE
+    a.stale = true
+    mac.Mac.run_on(a.going, pid.to_u64() << 32 | id.to_u64(), Own.on_go())
+}
+
+/// Asks for pictures of the visible windows that are older than `age`.
+priv fn want_pictures(mut a: App, age: u64) needs { mac.Mac, Own, std.Unsafe } {
+    if a.panels.is_empty() || !a.settings.is("view", "windows") { return }
+    // The thread for them starts with the first one that is wanted.
+    if a.pictures == 0 { a.pictures = start_worker(Own.pictures_thread().raw(), a.mail) }
+    let l = a.panels[a.on].layout
+    let room = l.shape.room()
+    let scale = a.panels[a.on].scale
+    let from = a.panels[a.on].first * l.cols
+    for at in from..std.num.min(from + l.slots(), a.rows.len()) {
+        let id = a.rows[at].window
+        if id == 0 || a.options.made_up > 0 { continue }
+        if a.store.pictures.lookup(id) is .Some(k) { if mac.now() - k.1 < age { continue } }
+        let _ = mac.post(a.pictures, mac.Note { kind: WANTED, a: id.to_u64(), b: (room.w * scale).to_u64(), c: (room.h * scale).to_u64(), ..mac.EMPTY })
+    }
+}
+
+priv fn point(mut a: App, e: mac.Obj, click: bool) needs { mac.Mac, Own, std.Unsafe } {
+    let p = a.panels[a.on]
+    if mac.Mac.window_number(e) != mac.Mac.window_number(p.panel) { return }
+    let place = mac.Mac.event_place(e)
+    let m = mac.Point { x: place.x - mac.ROOM, y: place.y - mac.ROOM }
+    if click {
+        if p.layout.control_at(m.x, p.frame.h - m.y) is .Some(i) { a.choice.heard(); do_it(mut a, .Music(i)); return }
+        // Beside a button nothing happens.
+        if p.layout.in_bar(m.x, p.frame.h - m.y) { return }
+    }
+    let slot = p.layout.slot_at(m.x, p.frame.h - m.y)
+    let row: Option<u64> = if slot is .Some(s) { .Some(p.first * p.layout.cols + s) } else { .None }
+    let act = if click { a.choice.click(row) } else { a.choice.point(m.x, m.y, row) }
+    do_it(mut a, act)
+    if click { let_keys_go(a.keys) }
+}
+
+/// Fills the list with windows that don't exist, for the speed test. They look like real ones: a title, an icon
+/// and, if wanted, a picture.
+priv fn make_up(mut a: App) needs { mac.Mac, std.Unsafe } {
+    let icons: Vec<u64> = []
+    for pid in a.store.icons.keys_view() { icons.push(a.store.icons.lookup(pid) ?? 0) }
+    let programs: Vec<core.Program> = []
+    let windows: Vec<core.Window> = []
+    let made = core.Settings.new()
+    let _ = made.set("view", "windows")
+    let room = core.shape(made, false, [0.0; 6]).room()
+    let w = (room.w * 2.0).to_u64()
+    let h = (room.h * 2.0).to_u64()
+    let pictures: Vec<u64> = []
+    for k in 0u64..12 {
+        pictures.push(mac.drawn(w, h) { c =>
+            for i in 0u64..40 {
+                let color = mac.color(((k * 7919 + i * 104729 + 12345) * 2654435761 & 0xff_ffff).to_u32(), 1.0)
+                mac.Mac.fill_color(c, color)
+                mac.Mac.release(color)
+                mac.Mac.fill(c, mac.Rect { x: (i * 53 % w).to_f64(), y: (i * 37 % h).to_f64(), w: 90.0, h: 40.0 })
+            }
+        }.address())
+    }
+    for i in 0..a.options.made_up {
+        let pid = (1_000_000 + i).to_i32()
+        programs.push(core.Program { pid, name: "Made-up app $i" })
+        windows.push(core.Window { id: (0xf000_0000 + i).to_u32(), pid, title: "Window $i of ${a.options.made_up} that the speed test made up", w: 1440.0, h: 900.0, place: .Here })
+        if icons.len() > 0 { a.store.icons.insert(pid, mac.Mac.retain(mac.obj(icons[i % icons.len()])).address()) }
+        if a.settings.is("view", "windows") { a.store.pictures.insert((0xf000_0000 + i).to_u32(), (mac.Mac.retain(mac.obj(pictures[i % 12])).address(), mac.now())) }
+    }
+    a.book = core.Book.new()
+    a.book.running(move programs)
+    for w in windows { a.book.windows.push(w.clone()) }
+}
+
+fn mark(file: i32, line: str) needs { mac.Mac } { if file >= 0 { let _ = mac.Mac.write_to(file, line, line.len()) } }

@@ -1,0 +1,82 @@
+/// Going to a window of another app.
+namespace mac
+
+const RECORD: u64 = 0xf8
+
+/// Brings one window to the front and gives it the keys, on any Space. With `id` 0, brings the app.
+/// It asks the app only at the end, so a frozen app holds up nobody but this thread, and only shortly.
+pub fn go_to(pid: i32, id: u32) needs { Mac, std.Unsafe } {
+    let app = or_nil(Mac.running_with(Mac.running_class(), pid))
+    // It ended meanwhile.
+    if app.raw == 0 { return }
+    if Mac.is_hidden(app) { let _ = Mac.unhide(app) }
+    let window = NIL
+    if id != 0 {
+        let list = asked_for(app_element(pid), "AXWindows")
+        if list.raw != 0 && Mac.type_of(list) == Mac.list_type() {
+            for i in 0..Mac.count(list) { if number_of(Mac.at(list, i)) == id { window = Mac.at(list, i) } }
+        }
+        if window.raw != 0 {
+            let small = asked_for(window, "AXMinimized")
+            if small.raw != 0 && Mac.whole(small) != 0 { let _ = Mac.change(window, ns("AXMinimized"), Mac.yes_number(Mac.number_class(), false)) }
+        }
+    }
+    if id == 0 || !front(pid, id) { let _ = Mac.activate(app, 2) }
+    if window.raw != 0 { let _ = Mac.act(window, ns("AXRaise")) }
+}
+
+/// Closes a window or puts it into the Dock. It presses the window's own button, so an app may still ask about changes.
+pub fn press_button(pid: i32, id: u32, name: str) needs { Mac } {
+    let list = asked_for(app_element(pid), "AXWindows")
+    if list.raw == 0 || Mac.type_of(list) != Mac.list_type() { return }
+    for i in 0..Mac.count(list) {
+        let w = Mac.at(list, i)
+        if number_of(w) != id { continue }
+        let button = asked_for(w, name)
+        if button.raw != 0 && Mac.type_of(button) == Mac.element_type() { let _ = Mac.act(button, ns("AXPress")) }
+        return
+    }
+}
+
+/// Presses a key for music, as the keyboard has them: 16 play, 17 on, 18 back. macOS gives it to whatever plays.
+pub fn press_media(key: i64) needs { Mac } {
+    for state in [10i64, 11] {
+        let e = Mac.own_event(Mac.event_class(), 14, Point { x: 0.0, y: 0.0 }, (state << 8).to_u64(), 0.0, 0, 0, 8, key << 16 | state << 8, -1)
+        if Mac.plain_event(e) is .Some(plain) { Mac.post(0, plain) }
+    }
+}
+
+/// One window in front instead of all windows of its app, also on another Space. Private: the public call only
+/// knows apps. Missing, `go_to` brings the whole app forward and raises the window, which fails for a window on
+/// another Space. The three calls and the bytes of the record follow the window manager yabai (MIT).
+priv fn front(pid: i32, id: u32) -> bool needs { Mac, std.Unsafe } {
+    let serial_of = private_call(c"GetProcessForPID")
+    let to_front = private_call(c"_SLPSSetFrontProcessWithOptions")
+    let post_record = private_call(c"SLPSPostEventRecordTo")
+    if serial_of == 0 || to_front == 0 || post_record == 0 { return false }
+    let app = Serial { high: 0, low: 0 }
+    if Mac.serial_of(serial_of, pid, mut app) != 0 { return false }
+    // 0x200 says that the user asked for it.
+    if Mac.to_front(to_front, app, id, 0x200) != 0 { return false }
+    // Then a press and a release on the window, so that it takes the keys. Their place is far outside of every
+    // window and screen. At (0, 0) the press closed some web apps and set off the upper left hot corner (yabai
+    // issues 2816 and 1355).
+    let r = Mac.calloc(1, RECORD)
+    let bytes = std.ffi.MutPtr.from_raw<u8>(r)
+    bytes.write_at(0x04, 0xf8)
+    bytes.write_at(0x3a, 0x10)
+    // Four numbers of 8 bytes, from 0x10 on. These are the upper halves of -1,000,000.0.
+    for at in [0x14u64, 0x1c, 0x24, 0x2c] {
+        bytes.write_at(at, 0x80)
+        bytes.write_at(at + 1, 0x84)
+        bytes.write_at(at + 2, 0x2e)
+        bytes.write_at(at + 3, 0xc1)
+    }
+    for i in 0u64..4 { bytes.write_at(0x3c + i, ((id >> (8 * i).to_u32()) & 255).to_u8()) }
+    for kind in [1u8, 2u8] {
+        bytes.write_at(0x08, kind)
+        let _ = Mac.post_record(post_record, app, r)
+    }
+    Mac.free(r)
+    true
+}

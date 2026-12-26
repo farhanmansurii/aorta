@@ -1,0 +1,100 @@
+/// The menu in the menu bar, and the settings behind it. macOS keeps them, under the names in core/settings.blood.
+namespace aorta
+
+/// Things in the menu that are no settings.
+priv const WINDOW_OPEN: str = "*settings"
+priv const QUIT: str = "*quit"
+priv const TICK: str = "*tick"
+
+/// The item in the menu bar, or nil, the object that hears it, and what each entry stands for: a setting and its value.
+struct Menu { item: mac.Obj, ears: mac.Obj, entries: Vec<(str, str)> }
+
+fn saved_settings() -> core.Settings needs { mac.Mac, std.Unsafe } {
+    let s = core.Settings.new()
+    let d = mac.Mac.defaults(mac.Mac.defaults_class())
+    for one in core.all_settings() { if mac.Mac.saved_text(d, mac.ns(one.key)) is .Some(v) { let _ = s.set(one.key, mac.long_text_of(v)) } }
+    s
+}
+fn keep_setting(key: str, value: str) needs { mac.Mac } { mac.Mac.save_text(mac.Mac.defaults(mac.Mac.defaults_class()), mac.ns(value), mac.ns(key)) }
+
+fn new_menu(mail: u64) -> Menu needs { mac.Mac, Own, std.Unsafe } {
+    let cls = mac.or_nil(mac.Mac.class_pair(mac.Mac.object_class(), c"AortaMenu", 0))
+    let _ = mac.Mac.class_field(cls, c"mail", 8, 3, c"Q")
+    let _ = mac.Mac.class_method(cls, mac.Mac.sel(c"chosen:"), Own.on_chosen().raw(), c"v@:@")
+    let _ = mac.Mac.class_method(cls, mac.Mac.sel(c"changed:"), Own.on_changed().raw(), c"v@:@")
+    let _ = mac.Mac.class_method(cls, mac.Mac.sel(c"colored:"), Own.on_colored().raw(), c"v@:@")
+    mac.Mac.class_ready(cls)
+    let ears = mac.Mac.new(cls)
+    let _ = mac.Mac.set_field(ears, c"mail", mail)
+    let item = mac.Mac.retain(mac.Mac.bar_item(mac.Mac.bar(mac.Mac.bar_class()), -2.0))
+    if mac.Mac.symbol(mac.Mac.image_class(), mac.ns("square.on.square"), mac.ns("Aorta")) is .Some(image) { mac.Mac.set_image(mac.Mac.button(item), image) }
+    Menu { item, ears, entries: [] }
+}
+
+/// Writes the menu again. `apps` are the running ones: bundle and name.
+fn fill_menu(mut m: Menu, s: core.Settings, apps: Vec<(str, str)>) needs { mac.Mac, std.Unsafe } {
+    m.entries.clear()
+    let menu = mac.Mac.autorelease(mac.Mac.new(mac.Mac.menu_class()))
+    entry(mut m, menu, "Settings…", WINDOW_OPEN, "", false)
+    mac.Mac.add_item(menu, mac.Mac.separator(mac.Mac.item_class()))
+    // What one changes often. All of it is in the window.
+    let quick: Vec<str> = ["view", "size", "position", "music", "rule"]
+    for one in core.all_settings() {
+        if !quick.contains(one.key) { continue }
+        let sub = submenu(menu, one.title)
+        for v in one.values { entry(mut m, sub, v.1, one.key, v.0, s.is(one.key, v.0)) }
+        if one.key == "rule" {
+            mac.Mac.add_item(sub, mac.Mac.separator(mac.Mac.item_class()))
+            let ticked = s.apps()
+            for a in apps { entry(mut m, sub, a.1, TICK, a.0, ticked.contains(a.0)) }
+        }
+    }
+    mac.Mac.add_item(menu, mac.Mac.separator(mac.Mac.item_class()))
+    entry(mut m, menu, "Quit Aorta", QUIT, "", false)
+    mac.Mac.set_menu(m.item, menu)
+}
+
+priv fn submenu(menu: mac.Obj, title: str) -> mac.Obj needs { mac.Mac } {
+    let one = mac.Mac.autorelease(mac.Mac.init_item(mac.Mac.alloc(mac.Mac.item_class()), mac.ns(title), .None, mac.ns("")))
+    let sub = mac.Mac.autorelease(mac.Mac.new(mac.Mac.menu_class()))
+    mac.Mac.set_submenu(one, sub)
+    mac.Mac.add_item(menu, one)
+    sub
+}
+
+priv fn entry(mut m: Menu, menu: mac.Obj, title: str, key: str, value: str, on: bool) needs { mac.Mac } {
+    let one = mac.Mac.autorelease(mac.Mac.init_item(mac.Mac.alloc(mac.Mac.item_class()), mac.ns(title), .Some(mac.Mac.sel(c"chosen:")), mac.ns("")))
+    mac.Mac.set_target(one, m.ears)
+    mac.Mac.set_tag(one, m.entries.len().to_i64())
+    mac.Mac.set_state(one, if on { 1 } else { 0 })
+    mac.Mac.add_item(menu, one)
+    m.entries.push((key.clone(), value.clone()))
+}
+
+@c_fn("aorta_chosen")
+pub fn chosen(this: mac.Obj, _cmd: mac.Obj, item: mac.Obj) { provide { std.Unsafe } { provide { mac.Mac } { let _ = mac.post(mail_of(this), note(CHOSEN, mac.Mac.tag(item).to_u64(), 0)) } } }
+
+@c_fn("aorta_colored")
+pub fn colored(this: mac.Obj, _cmd: mac.Obj, panel: mac.Obj) {
+    provide { std.Unsafe } { provide { mac.Mac } {
+        let .Some(c) = mac.Mac.color_as(mac.Mac.picked(panel), mac.Mac.srgb(mac.Mac.space_class())) else { return }
+        let _ = mac.post(mail_of(this), note(COLORED, part(mac.Mac.red(c)) << 16 | part(mac.Mac.green(c)) << 8 | part(mac.Mac.blue(c)), 0))
+    } }
+}
+
+/// A part of a color as a number from 0 to 255.
+priv fn part(v: f64) -> u64 { (std.num.clamp(v, 0.0, 1.0) * 255.0 + 0.5).to_u64() }
+
+fn mail_of(this: mac.Obj) -> u64 needs { mac.Mac } { let mail: u64 = 0; let _ = mac.Mac.get_field(this, c"mail", mut mail); mail }
+
+/// Someone chose an entry of the menu.
+fn menu_chosen(mut a: App, i: u64) needs { mac.Mac, Own, std.Unsafe } {
+    let key: str = ""
+    let value: str = ""
+    if i < a.menu.entries.len() { key = a.menu.entries[i].0.clone(); value = a.menu.entries[i].1.clone() }
+    if key.is_empty() { return }
+    if key == QUIT { mac.Mac.leave(0) }
+    if key == WINDOW_OPEN { open_prefs(mut a); return }
+    if key == TICK { change_setting(mut a, "apps", a.settings.ticked(value)) }
+    else { change_setting(mut a, key, value) }
+}

@@ -1,0 +1,140 @@
+/// How Aorta starts.
+///   (nothing)            the switcher
+///   --wait 100           a held Cmd+Tab shows the panel after 100 ms. A shorter tap only switches (S10.6)
+///   --plain              the settings as they come, whatever the user chose. The test uses it
+///   --away               hidden panels are taken off the screen, instead of staying in front, see-through. Measured slower
+///   --permissions FILE [--quiet]   asks for the permissions, or with --quiet only looks, writes which are there, and ends
+///   --fits FILE          holds our messages against the classes of this Mac, and writes what does not fit
+///   --test FILE          measures everything and writes the results
+///   --measure BUNDLE FILE [option|command]   measures another switcher in the same way
+///   --second-way FILE    tries to get Cmd+Tab without a filter; tools/mac/second-way.sh starts it
+///   --give-back          turns macOS's own Cmd+Tab on again after that
+/// The test starts these itself: --guard PID, --rows N, --marks FILE, --frozen, --hang, --window KIND --marks FILE
+namespace aorta
+
+pub fn main() -> u8 needs { std.sys.Env } {
+    let args = std.os.args()
+    let code: u8 = 0
+    provide { std.Unsafe } { provide { mac.Mac, Own } {
+        if value_of(args, "--permissions") is .Some(file) { permissions(file, args.contains("--quiet")) }
+        else if value_of(args, "--fits") is .Some(file) { code = fits(file) }
+        else if value_of(args, "--test") is .Some(file) { code = test_all(file) }
+        else if value_of(args, "--measure") is .Some(bundle) { code = measure_other(bundle, args) }
+        else if args.contains("--frozen") { be_frozen() }
+        else if value_of(args, "--window") is .Some(kind) { be_window(kind, args) }
+        else if value_of(args, "--second-way") is .Some(file) { code = second_way(file) }
+        else if args.contains("--guard") { be_guard(number_of(args, "--guard").to_i32(), args) }
+        else if args.contains("--give-back") { code = give_back() }
+        else { code = run(args) }
+    } }
+    code
+}
+
+/// What stands behind an option.
+fn value_of(args: Vec<str>, name: str) -> Option<str> {
+    for i in 0..args.len() { if args[i] == name && i + 1 < args.len() { return .Some(args[i + 1].clone()) } }
+    .None
+}
+fn number_of(args: Vec<str>, name: str) -> u64 { if value_of(args, name) is .Some(v) { std.num.parse_u64(v) ?? 0 } else { 0 } }
+
+/// Opens a file for writing, or gives -1.
+fn new_file(path: str) -> i32 needs { mac.Mac, std.Unsafe } {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(path)
+    bytes.push_byte(0)
+    let at = mac.Mac.calloc(bytes.len(), 1)
+    let to = std.ffi.MutPtr.from_raw<u8>(at)
+    for i in 0..bytes.len() { to.write_at(i, bytes.view_of()[i]) }
+    let file = mac.Mac.open_file(at, 0x180)
+    mac.Mac.free(at)
+    file
+}
+
+priv fn run(args: Vec<str>) -> u8 needs { mac.Mac, Own, std.Unsafe } {
+    let marks = if value_of(args, "--marks") is .Some(path) { new_file(path) } else { -1 }
+    // One Aorta is enough: two filters would fight over the same keys (S12.1).
+    if marks < 0 && already_runs() { say("Aorta runs already."); return 0 }
+    // Aorta has a strong permission. If it hangs, macOS ends it from outside after 10 minutes, and the filter ends with
+    // it. As long as it runs well, it moves that end away each minute.
+    let _ = mac.Mac.alarm(600)
+    let a = start_app(Options { wait: number_of(args, "--wait") * 1_000_000, clear: !args.contains("--away"), made_up: number_of(args, "--rows"), hang: args.contains("--hang"), plain: args.contains("--plain"), marks })
+    // Without Accessibility there is no filter, and Cmd+Tab stays macOS's own. We look again every two seconds.
+    let told = false
+    while a.keys == 0 {
+        if mac.Mac.trusted(.None) {
+            a.keys = start_keys(a.mail)
+            tell_letters(a)
+            if a.keys != 0 && !keys_arrive(a.keys) && !mac.Mac.secure_input() { say("macOS allows the key filter, but no keys arrive. $STEPS_HINT"); mac.Mac.leave(3) }
+        }
+        if a.keys == 0 {
+            if !told { say("Aorta can't take Cmd+Tab yet, so macOS's own works as before. $STEPS_HINT"); told = true }
+            if a.front_at == 0 { a.front_at = mac.now() + 2_000_000_000 }
+            turn(mut a)
+            let _ = mac.Mac.alarm(600)
+        }
+    }
+    if a.options.marks >= 0 && a.ready { mark(a.options.marks, "ready rows=${a.rows.len()} cells=${a.panels[0].layout.slots()} keys=true\n") }
+    let look_at = 0
+    while true {
+        turn(mut a)
+        if mac.now() >= look_at {
+            // Without the permission a filter that still runs could hold up the keyboard, so Aorta ends.
+            if !mac.Mac.trusted(.None) { mac.Mac.leave(3) }
+            let _ = mac.Mac.alarm(600)
+            look_at = mac.now() + 59_000_000_000
+        }
+    }
+    0
+}
+
+priv const STEPS_HINT: str = "In System Settings, Privacy & Security, give Aorta the permission it needs: \"System & App Protection Override\" from macOS 27.3 on, \"Device Control and Data Access\" from 27.0 on, \"Accessibility\" before."
+
+fn say(text: str) needs { mac.Mac } { mark(2, "$text\n") }
+
+priv fn already_runs() -> bool needs { mac.Mac, std.Unsafe } {
+    let list = mac.Mac.running(mac.Mac.workspace(mac.Mac.workspace_class()))
+    let own = if mac.Mac.running_with(mac.Mac.running_class(), mac.Mac.pid()) is .Some(me) { mac.text_of(mac.or_nil(mac.Mac.bundle_of(me))) } else { "" }
+    if own.is_empty() { return false }
+    for i in 0..mac.Mac.count(list) {
+        let app = mac.Mac.at(list, i)
+        if mac.Mac.pid_of(app) != mac.Mac.pid() && mac.text_of(mac.or_nil(mac.Mac.bundle_of(app))) == own { return true }
+    }
+    false
+}
+
+/// Asks macOS for both permissions, and writes what is on. macOS tells a program only once whether it may record
+/// the screen, so tools/mac/aorta-test.sh starts this again until both are there.
+priv fn permissions(path: str, quiet: bool) needs { mac.Mac, Own, std.Unsafe } {
+    // It has a filter for a moment, so it must not stay if something hangs.
+    let _ = mac.Mac.alarm(60)
+    let how = mac.Mac.new(mac.Mac.dictionary_class())
+    let keys = mac.Mac.trusted(.None)
+    if !keys && !quiet { mac.Mac.put(how, mac.Mac.yes_number(mac.Mac.number_class(), true), mac.ns("AXTrustedCheckOptionPrompt")); let _ = mac.Mac.trusted(.Some(how)) }
+    let sight = mac.Mac.may_capture()
+    // The filter ends with this program, a moment later.
+    let arrive = keys && keys_arrive(start_keys(mac.new_mail(false)))
+    // One question at a time.
+    if arrive && !sight && !quiet { let _ = mac.Mac.ask_capture() }
+    mark(new_file(path), "control=${if keys { "on" } else { "off" }} keys=${if arrive { "arrive" } else { "none" }} recording=${if sight { "on" } else { "off" }} hidden=${if mac.Mac.secure_input() { "yes" } else { "no" }}\n")
+}
+
+/// Another app for the test: a window like any other, that stops answering after two seconds.
+priv fn be_frozen() needs { mac.Mac, std.Unsafe } {
+    let app = mac.Mac.app(mac.Mac.app_class())
+    let _ = mac.Mac.set_policy(app, 0)
+    mac.Mac.finish_launching(app)
+    let (panel, root) = mac.new_panel(mac.Rect { x: 80.0, y: 120.0, w: 420.0, h: 260.0 }, 0)
+    let color = mac.color(0x3a6ea5, 1.0)
+    mac.Mac.set_layer_color(root, color)
+    mac.Mac.set_frame(root, mac.Rect { x: 0.0, y: 0.0, w: 420.0, h: 260.0 })
+    mac.Mac.set_title(panel, mac.ns("Aorta's frozen test window"))
+    mac.Mac.show(panel)
+    mac.Mac.flush(mac.Mac.transaction_class())
+    let end = mac.now() + 2_000_000_000
+    while mac.now() < end { mac.pooled() {
+        let e = mac.or_nil(mac.Mac.next_event(app, std.u64.MAX, mac.Mac.soon(mac.Mac.date_class(), 0.1), mac.ns("kCFRunLoopDefaultMode"), true))
+        if !e.is_nil() { mac.Mac.dispatch(app, e) }
+    } }
+    // From here on it answers nobody, for a minute at most.
+    let _ = mac.Mac.sleep_us(60_000_000)
+}

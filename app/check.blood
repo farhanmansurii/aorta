@@ -1,0 +1,423 @@
+/// The speed test: `--test FILE`. It starts Aorta several times, measures it from outside with driver.blood, and
+/// writes one file. That file holds numbers only, no names of apps and no titles.
+namespace aorta
+
+struct Report { file: i32 }
+priv fn write(r: Report, line: str) needs { mac.Mac } { mark(r.file, "$line\n"); say(line) }
+
+priv const TIMES: u64 = 100
+/// The limits of S1.1.
+priv const MIDDLE: u64 = 16_000_000
+priv const WORST: u64 = 33_000_000
+
+struct Child { task: mac.Obj, pid: i32, marks: str }
+
+/// Starts this same program again with other options.
+fn start(words: Vec<str>, marks: str) -> Child needs { mac.Mac, std.Unsafe } {
+    let task = mac.Mac.new(mac.Mac.task_class())
+    let list = mac.Mac.new(mac.Mac.array_class())
+    for w in words { mac.Mac.add(list, mac.ns(w)) }
+    // Whatever the user chose, the numbers are for the same look.
+    mac.Mac.add(list, mac.ns("--plain"))
+    if !marks.is_empty() { mac.Mac.add(list, mac.ns("--marks")); mac.Mac.add(list, mac.ns(marks)) }
+    mac.Mac.set_program(task, mac.Mac.program(mac.Mac.bundle(mac.Mac.bundle_class())))
+    mac.Mac.set_words(task, list)
+    mac.Mac.release(list)
+    let ok = mac.Mac.launch(task, 0)
+    Child { task, pid: if ok { mac.Mac.pid_of(task) } else { 0 }, marks: marks.clone() }
+}
+
+fn marks_of(c: Child) -> Vec<str> needs { mac.Mac, std.Unsafe } {
+    let pool = mac.Mac.pool_push()
+    let text = mac.long_text_of(mac.or_nil(mac.Mac.text_in_file(mac.Mac.string_class(), mac.ns(c.marks), 4, 0)))
+    mac.Mac.pool_pop(pool)
+    text.lines()
+}
+
+/// Waits until Aorta has its list and its keys.
+priv fn is_ready(c: Child) -> bool needs { mac.Mac, std.Unsafe } {
+    for _ in 0..150 {
+        for line in marks_of(c) { if line.starts_with("ready") && line.contains("keys=true") { pause(700); return true } }
+        pause(100)
+    }
+    false
+}
+
+/// Ends a program of ours. One that did not start has no number, and 0 would mean this test and all its helpers.
+priv fn end(c: Child, signal: i32) needs { mac.Mac } {
+    if c.pid <= 0 { return }
+    let _ = mac.Mac.kill(c.pid, signal)
+    mac.Mac.wait_exit(c.task)
+}
+
+/// How many filters a program that ended still has. macOS may need a moment to notice.
+priv fn filters_left(c: Child) -> u64 needs { mac.Mac, std.Unsafe } {
+    for _ in 0..50 { if mac.taps_of(c.pid).is_empty() { return 0 }; pause(10) }
+    mac.taps_of(c.pid).len()
+}
+
+/// Ends Aorta as its Quit does. False if it had to be told in a harder way.
+priv fn quit(c: Child) -> bool needs { mac.Mac, std.Unsafe } {
+    if c.pid <= 0 { return true }
+    if mac.Mac.running_with(mac.Mac.running_class(), c.pid) is .Some(app) { let _ = mac.Mac.ask_to_quit(app) }
+    for _ in 0..30 { if !mac.Mac.is_running(c.task) { return true }; pause(100) }
+    end(c, 15)
+    false
+}
+
+/// A number from a line such as "open rows=4 cells=4".
+fn number_in(line: str, name: str) -> u64 {
+    for part in line.split(" ") {
+        if part.starts_with("$name=") { return std.num.parse_u64(part[name.len() + 1..part.len()].clone()) ?? 0 }
+    }
+    0
+}
+
+priv fn middle(xs: Vec<u64>) -> str { if xs.is_empty() { return "?" }; let s = xs.clone(); s.sort(); ms(s[s.len() / 2]) }
+priv fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+/// One set of openings with its lines in the report. `watch` is an app whose windows have to be in the list.
+priv fn measured(r: Report, name: str, c: Child, count: u64, watch: i32) needs { mac.Mac, std.Unsafe } {
+    let t = new_target(c.pid, false)
+    if find_panel(mut t) is .Some(e) { write(r, "FAIL  $name: $e"); return }
+    let skip = marks_of(c).len()
+    let (listed, shown, unsettled) = openings(t, count)
+    done_with_target(t)
+    let all = marks_of(c)
+    let lines: Vec<str> = []
+    for i in skip..all.len() { if all[i].starts_with("open") { lines.push(all[i].clone()) } }
+    let rows: u64 = if lines.is_empty() { 0 } else { number_in(lines[0], "rows") }
+    let own: Vec<u64> = []
+    for l in lines { own.push(less(number_in(l, "done"), number_in(l, "sent"))) }
+    let good = own.len() == count
+    if good { let s = own.clone(); s.sort(); good = s[count / 2] <= MIDDLE && s[count - 1] <= WORST }
+    write(r, "${if good { "PASS " } else { "MISS " }} $name, $rows rows, $count openings. The goal is for our own part: middle 16 ms, worst 33 ms")
+    write(r, "        ${sum_up("our own part, key to panel handed to macOS", own, count)}")
+    write(r, "        ${sum_up("key to panel on the display's picture", shown, count)}")
+    write(r, "        ${sum_up("key to panel in the window server's list", listed, count)}")
+    let a: Vec<u64> = []
+    let b: Vec<u64> = []
+    let d: Vec<u64> = []
+    let whole: u64 = 0
+    let pictures: u64 = 0
+    let there: u64 = 0
+    let off: u64 = 0
+    for l in lines {
+        a.push(less(number_in(l, "filter"), number_in(l, "sent")))
+        b.push(less(number_in(l, "main"), number_in(l, "filter")))
+        d.push(less(number_in(l, "done"), number_in(l, "main")))
+        let cells = number_in(l, "cells")
+        if number_in(l, "words") == cells && number_in(l, "icons") == cells { whole += 1 }
+        if number_in(l, "pictures") == cells { pictures += 1 }
+        off = number_in(l, "off")
+        if watch != 0 { for part in l.split(" ") { if part.starts_with("pids=") { if ",${part[5..part.len()]},".contains(",$watch,") { there += 1 } } } }
+    }
+    write(r, "        inside, middle: ${middle(a)} ms to the filter, ${middle(b)} ms to the main thread, ${middle(d)} ms to hand it to macOS. Filter turned off by macOS: $off times")
+    write(r, "        S1.7: every visible row had words and an icon at once in $whole of ${lines.len()}, a preview too in $pictures. First picture not finished: ${if shown.is_empty() { "not measured" } else { "$unsettled" }}")
+    if watch != 0 { write(r, "${if there == lines.len() && there > 0 { "PASS " } else { "FAIL " }} S1.3 the frozen app's window was in the list in $there of ${lines.len()} openings") }
+}
+
+/// How long keys take to pass all filters. The memory: how many came, whether we listen, then one time each.
+const LINE: u64 = 2
+@c_fn("aorta_end_of_line")
+pub fn end_of_line(m: u64) -> u64 {
+    provide { std.Unsafe } { provide { mac.Mac, Own } {
+        mac.be_urgent()
+        if !mac.listen(false, Own.on_seen_key().raw(), m, { _ => mac.poke(m, 1, 1) }) { mac.poke(m, 1, 2) }
+    } }
+    0
+}
+@c_fn("aorta_seen_key")
+pub fn seen_key(_proxy: u64, kind: u32, came: Option<mac.Obj>, m: u64) -> Option<mac.Obj> {
+    provide { std.Unsafe } { provide { mac.Mac } {
+        let at = mac.now()
+        let .Some(event) = came else { return .None }
+        let sent = mac.Mac.field(event, mac.OWN_DATA).to_u64()
+        let n = mac.peek(m, 0)
+        if kind == mac.KEY_DOWN && sent != 0 && at > sent && n < 2000 { mac.poke(m, LINE + n, at - sent); mac.poke(m, 0, n + 1) }
+    } }
+    came
+}
+
+/// Sends F20, which types nothing, `count` times as a typist would: alone, with Shift, Cmd and Option.
+priv fn key_times(m: u64, count: u64) -> Vec<u64> needs { mac.Mac, std.Unsafe } {
+    mac.poke(m, 0, 0)
+    let source = mac.Mac.event_source(1)
+    let flags = [0u64, core.SHIFT | 2, core.COMMAND | 8, core.OPTION | 0x20]
+    for i in 0..count {
+        send(source, 90, true, flags[i % 4], mac.now())
+        send(source, 90, false, flags[i % 4], 0)
+        pause(6)
+    }
+    pause(100)
+    mac.Mac.release(source)
+    let out: Vec<u64> = []
+    for i in 0..mac.peek(m, 0) { out.push(mac.peek(m, LINE + i)) }
+    out
+}
+
+/// Presses Cmd+Tab and looks whether macOS's own switcher, which belongs to the Dock, comes up.
+priv fn own_switcher_comes() -> bool needs { mac.Mac, std.Unsafe } {
+    let dock: i32 = 0
+    let list = mac.Mac.running(mac.Mac.workspace(mac.Mac.workspace_class()))
+    for i in 0..mac.Mac.count(list) { if mac.text_of(mac.or_nil(mac.Mac.bundle_of(mac.Mac.at(list, i)))) == "com.apple.dock" { dock = mac.Mac.pid_of(mac.Mac.at(list, i)) } }
+    if dock == 0 { return false }
+    let before = visible_of(dock)
+    let t = new_target(dock, false)
+    hold(t)
+    tap_key(t, TAB, 0)
+    let came = false
+    for _ in 0..40 {
+        pause(25)
+        for w in visible_of(dock) { if !before.any({ b => b.id == w.id }) { came = true } }
+        if came { break }
+    }
+    tap_key(t, ESCAPE, 0)
+    let_go(t)
+    pause(400)
+    came
+}
+
+priv fn system_words(name: std.ffi.CStr) -> str needs { mac.Mac } {
+    let out: [u8; 128] = [0u8; 128]
+    let size: u64 = 128
+    if mac.Mac.system_value(name, mut out, mut size, 0, 0) != 0 || size == 0 { return "?" }
+    std.text.from_utf8_lossy(out[0..size - 1].to_vec())
+}
+
+/// Runs a line of shell with one number.
+priv fn shell(line: str, number: i32) -> Child needs { mac.Mac, std.Unsafe } {
+    let task = mac.Mac.new(mac.Mac.task_class())
+    let list = mac.Mac.new(mac.Mac.array_class())
+    for w in ["-c", line.clone(), "aorta", "$number"] { mac.Mac.add(list, mac.ns(w)) }
+    mac.Mac.set_program(task, mac.Mac.file_url(mac.Mac.url_class(), mac.ns("/bin/sh")))
+    mac.Mac.set_words(task, list)
+    let ok = mac.Mac.launch(task, 0)
+    Child { task, pid: if ok { mac.Mac.pid_of(task) } else { 0 }, marks: "" }
+}
+
+/// Opens the panel once and closes it. True if Aorta says that it was open.
+priv fn panel_comes(c: Child) -> bool needs { mac.Mac, std.Unsafe } {
+    let before = marks_of(c).len()
+    let t = new_target(c.pid, false)
+    hold(t); tap_key(t, TAB, mac.now()); pause(150); tap_key(t, ESCAPE, 0); let_go(t)
+    pause(150)
+    let all = marks_of(c)
+    for i in before..all.len() { if all[i].starts_with("open") { return true } }
+    false
+}
+
+/// What a window of ours said last: its number and how much was typed.
+priv fn window_says(c: Child) -> (u32, u64) needs { mac.Mac, std.Unsafe } {
+    let lines = marks_of(c)
+    if lines.is_empty() { return (0, 0) }
+    (number_in(lines[lines.len() - 1], "id").to_u32(), number_in(lines[lines.len() - 1], "typed"))
+}
+
+priv fn comes_to_front(pid: i32, most_ms: u64) -> Option<u64> needs { mac.Mac } {
+    let begun = mac.now()
+    while mac.now() < begun + most_ms * 1_000_000 {
+        let there = false
+        mac.pooled() { there = mac.front_app() == pid }
+        if there { return .Some(mac.now() - begun) }
+        pause(5)
+    }
+    .None
+}
+
+/// Quick taps of Cmd+Tab between two windows of ours. The last window is always the second row, so one tap has to
+/// go there, and the letter that is typed then has to arrive in its field.
+priv fn switching(r: Report, marks: str) needs { mac.Mac, std.Unsafe } {
+    let home = start(["--window", "plain"], "$marks-home")
+    pause(1500)
+    for (kind, name) in [("plain", "on the same Space"), ("small", "that is minimized"), ("full", "in full screen, on a Space of its own")] {
+        let there = start(["--window", kind.clone()], "$marks-$kind")
+        // Time for macOS's animation.
+        pause(if kind == "plain" { 1500 } else { 3500 })
+        mac.pooled() { mac.go_to(home.pid, window_says(home).0) }
+        let _ = comes_to_front(home.pid, 3000)
+        pause(1800)
+        if home.pid <= 0 || there.pid <= 0 || mac.front_app() != home.pid { write(r, "FAIL  S5.1 the test's own window did not come to the front, so a window $name is not tested") } else {
+            tap_to(r, there, "S5.1 to a window $name")
+            pause(1800)
+            tap_to(r, home, if kind == "full" { "S5.1 from there to a window on another Space" } else { "S5.1 and back" })
+        }
+        end(there, 15)
+        pause(1200)
+    }
+    // While a password field has the focus, macOS hides keys from filters.
+    let secret = start(["--window", "secret"], "$marks-secret")
+    pause(2000)
+    if secret.pid > 0 && mac.front_app() == secret.pid {
+        let hidden = mac.Mac.secure_input()
+        let own = own_switcher_comes()
+        let t = new_target(secret.pid, false)
+        hold(t); tap_key(t, TAB, 0); pause(30); let_go(t)
+        let moved = comes_to_front(home.pid, 1500) is .Some(_)
+        write(r, "INFO  Password field has the focus: macOS hides keys: ${if hidden { "yes" } else { "no" }}. Holding Cmd+Tab shows macOS's own switcher: ${if own { "yes" } else { "no" }}. A quick Cmd+Tab goes to the last window: ${if moved { "yes" } else { "no" }}")
+    } else { write(r, "FAIL  The window with the password field did not come to the front") }
+    end(secret, 15)
+    end(home, 15)
+    pause(500)
+}
+
+priv fn tap_to(r: Report, to: Child, name: str) needs { mac.Mac, std.Unsafe } {
+    let had = window_says(to).1
+    let t = new_target(to.pid, false)
+    hold(t); tap_key(t, TAB, 0); pause(20); let_go(t)
+    let Option.Some(took) = comes_to_front(to.pid, 3000) else { write(r, "FAIL  $name: it did not come to the front"); return }
+    // The front app is ours, so this letter can only go to our own window.
+    let arrived: Option<u64> = .None
+    let begun = mac.now()
+    for _ in 0..12 {
+        if mac.front_app() != to.pid { break }
+        send(t.source, 7, true, 0, 0)
+        send(t.source, 7, false, 0, 0)
+        pause(150)
+        if window_says(to).1 > had { arrived = .Some(mac.now() - begun); break }
+    }
+    write(r, "${if arrived is .Some(_) { "PASS " } else { "FAIL " }} $name: in front after ${ms(took)} ms, typing ${if arrived is .Some(v) { "arrives within ${ms(v)} ms" } else { "DOES NOT ARRIVE" }}")
+}
+
+fn test_all(path: str) -> u8 needs { mac.Mac, Own, std.Unsafe } {
+    // The test ends in any case, and with it nothing of it stays.
+    let _ = mac.Mac.alarm(600)
+    let r = Report { file: new_file(path) }
+    let app = mac.Mac.app(mac.Mac.app_class())
+    let _ = mac.Mac.set_policy(app, 1)
+    mac.Mac.finish_launching(app)
+    let _ = mac.Mac.retain(mac.Mac.stay_awake(mac.Mac.process(mac.Mac.process_class()), 0xff_00ef_ffff, mac.ns("Measuring")))
+    let screens = mac.Mac.screens(mac.Mac.screen_class())
+    write(r, "Aorta speed test, step 0")
+    write(r, "macOS ${mac.text_of(mac.Mac.system_version(mac.Mac.process(mac.Mac.process_class())))}, Mac ${system_words(c"hw.model")}, ${system_words(c"machdep.cpu.brand_string")}")
+    for i in 0..mac.Mac.count(screens) {
+        let s = mac.Mac.at(screens, i)
+        let f = mac.Mac.frame(s)
+        write(r, "screen ${i + 1}: ${f.w.to_u64()} x ${f.h.to_u64()} points, ${mac.Mac.backing(s).to_u64()} pixels per point, at most ${mac.Mac.frames_per_second(s)} pictures per second")
+    }
+    let sight = mac.Mac.may_capture()
+    write(r, "Control of the Mac: ${if mac.Mac.trusted(.None) { "on" } else { "OFF" }}, Screen Recording: ${if sight { "on" } else { "OFF, so there are no previews and only the window server's list is measured" }}")
+    write(r, "Times start right before Tab is sent to macOS. \"On the display's picture\" ends at the time macOS gives for the first picture of the screen that shows the panel. The light of the display itself is not in it.")
+    if !mac.Mac.trusted(.None) { write(r, "FAIL  Nothing can be measured without the permission to control the Mac"); write(r, "END"); return 1 }
+    // Everything here that asks other apps gets the same short time as in Aorta.
+    mac.set_patience(PATIENCE)
+    let before = own_switcher_comes()
+    write(r, "macOS's own Cmd+Tab before the test: ${if before { "comes up" } else { "NOT SEEN. Another switcher may have turned it off, so the S12 lines below mean little" }}")
+    write(r, "")
+
+    let m = mac.Mac.calloc(2100, 8)
+    let _ = mac.thread(Own.seen_thread().raw(), m)
+    pause(300)
+    let plain = key_times(m, 400)
+    let marks = "$path.marks"
+
+    let c = start([], "$marks-1")
+    if is_ready(c) {
+        write(r, "${if own_switcher_comes() { "FAIL " } else { "PASS " }} Aorta takes Cmd+Tab and macOS's own switcher stays away")
+        let with = key_times(m, 400)
+        let added = if plain.is_empty() || with.is_empty() { 0.0 } else { let p = plain.clone(); let w = with.clone(); p.sort(); w.sort(); (w[w.len() / 2].to_f64() - p[p.len() / 2].to_f64()) / 1000.0 }
+        write(r, "${if plain.is_empty() || with.is_empty() { "FAIL " } else if added < 1000.0 { "PASS " } else { "MISS " }} S1.5 typing: Aorta adds ${added.to_i64()} microseconds to a key in the middle. A key counts as late from 1000 on")
+        write(r, "        ${sum_up("a key without Aorta", plain, 400)}")
+        write(r, "        ${sum_up("a key with Aorta", with, 400)}")
+        for tap in mac.taps_of(c.pid) { write(r, "        macOS says about Aorta's filter: ${tap.usual_us.to_u64()} microseconds usually, ${tap.most_us.to_u64()} at most") }
+        measured(r, "S1.1 with the windows that are open", c, TIMES, 0)
+        let held = mac.taps_of(c.pid).len()
+        let politely = quit(c)
+        let left = filters_left(c)
+        let back = own_switcher_comes()
+        write(r, "${if held > 0 && left == 0 && back { "PASS " } else { "FAIL " }} S12.3 after quitting: Aorta's filters $held before, $left after. macOS's own Cmd+Tab ${if back { "comes up" } else { "was not seen" }}${if politely { "" } else { ". It did not end when asked, only when told" }}")
+    } else { write(r, "FAIL  Aorta did not get ready in 15 seconds"); let _ = quit(c) }
+
+    for n in [10u64, 50, 200] {
+        let c = start(["--rows", "$n"], "$marks-$n")
+        if is_ready(c) { measured(r, "S1.1 with $n made-up windows", c, TIMES, 0) } else { write(r, "FAIL  Aorta did not get ready with $n rows") }
+        let _ = quit(c)
+    }
+    let c = start(["--rows", "50", "--away"], "$marks-away")
+    if is_ready(c) { measured(r, "Another way to show the panel (--away), 50 made-up windows", c, TIMES, 0) }
+    let _ = quit(c)
+
+    let frozen = start(["--frozen"], "")
+    pause(800)
+    let c = start([], "$marks-frozen")
+    if is_ready(c) {
+        pause(2000)
+        let silent = mac.ask_app(frozen.pid) is .None
+        write(r, "A test app is frozen: ${if silent { "yes, it gives no answer" } else { "NO, so S1.3 is not tested" }}")
+        measured(r, "S1.3 while an app is frozen", c, 40, frozen.pid)
+    } else { write(r, "FAIL  Aorta did not get ready next to a frozen app") }
+    end(frozen, 9)
+
+    switching(r, "$marks-window")
+
+    // S12.6: Aorta hangs. First only its main thread, for 3 seconds after the first panel closes.
+    let _ = quit(c)
+    c = start(["--hang"], "$marks-hang")
+    if is_ready(c) {
+        let t = new_target(c.pid, false)
+        hold(t); tap_key(t, TAB, 0); pause(80); tap_key(t, ESCAPE, 0); let_go(t)
+        for _ in 0..50 { if marks_of(c).contains("hang begins") { break }; pause(10) }
+        let during = key_times(m, 250)
+        let lines = marks_of(c)
+        let hung = lines.contains("hang begins") && !lines.contains("hang ends")
+        pause(1500)
+        let works = panel_comes(c)
+        write(r, "${if hung && during.len() == 250 && works { "PASS " } else { "FAIL " }} S12.6 main thread hangs for 3 s: ${during.len()} of 250 keys came through${if hung { " during it" } else { ", but the hang was over too early to count" }}. Cmd+Tab afterwards ${if works { "works" } else { "DOES NOT WORK" }}")
+        write(r, "        ${sum_up("a key meanwhile", during, 250)}")
+        // Then all of it. The helper lets it go on after 2 seconds, also if this test ends before.
+        let helper = shell("sleep 2; kill -CONT $1; sleep 3; kill -CONT $1", c.pid)
+        if helper.pid != 0 {
+            let _ = mac.Mac.kill(c.pid, 17)
+            let stopped = key_times(m, 200)
+            mac.Mac.wait_exit(helper.task)
+            pause(300)
+            let works = panel_comes(c)
+            write(r, "${if stopped.len() == 200 && works { "PASS " } else { "FAIL " }} S12.6 the whole of Aorta stops for 2 s: ${stopped.len()} of 200 keys came through. Cmd+Tab afterwards ${if works { "works" } else { "DOES NOT WORK" }}")
+            write(r, "        ${sum_up("a key meanwhile", stopped, 200)}")
+        } else { write(r, "FAIL  S12.6 the helper that lets Aorta go on did not start, so Aorta was not stopped") }
+    } else { write(r, "FAIL  Aorta did not get ready for the hang") }
+
+    // S12.5: ended without a chance to clean up, as in a crash.
+    let held = mac.taps_of(c.pid).len()
+    end(c, 9)
+    let left = filters_left(c)
+    let back = own_switcher_comes()
+    write(r, "${if held > 0 && left == 0 && back { "PASS " } else { "FAIL " }} S12.5 after a crash (kill -9): Aorta's filters $held before, $left after. macOS's own Cmd+Tab ${if back { "comes up at once" } else { "was not seen" }}")
+    // Whatever happened, no key stays down.
+    let_go(new_target(0, false))
+    write(r, "END")
+    0
+}
+
+/// `--measure BUNDLE FILE [option|command]`: the same openings of another switcher that runs now (FAR-219).
+fn measure_other(bundle: str, args: Vec<str>) -> u8 needs { mac.Mac, std.Unsafe } {
+    let at: u64 = 0
+    for i in 0..args.len() { if args[i] == "--measure" { at = i } }
+    if args.len() < at + 3 { say("Give a file for the results."); return 1 }
+    let r = Report { file: new_file(args[at + 2]) }
+    let app = mac.Mac.app(mac.Mac.app_class())
+    let _ = mac.Mac.set_policy(app, 1)
+    mac.Mac.finish_launching(app)
+    let pid: i32 = 0
+    let list = mac.Mac.running(mac.Mac.workspace(mac.Mac.workspace_class()))
+    for i in 0..mac.Mac.count(list) { if mac.text_of(mac.or_nil(mac.Mac.bundle_of(mac.Mac.at(list, i)))) == bundle { pid = mac.Mac.pid_of(mac.Mac.at(list, i)) } }
+    if pid == 0 { write(r, "FAIL  $bundle does not run"); write(r, "END"); return 1 }
+    if !mac.Mac.trusted(.None) { write(r, "FAIL  Aorta needs the permission to control the Mac to send keys"); write(r, "END"); return 1 }
+    let _ = mac.Mac.alarm(300)
+    // It is Option+Tab unless the user changed it, so that comes first.
+    let alt = !args.contains("command")
+    let t = new_target(pid, alt)
+    let failed = find_panel(mut t)
+    if failed is .Some(_) && alt { alt = false; t = new_target(pid, false); failed = find_panel(mut t) }
+    write(r, "$bundle, opened with ${if alt { "Option" } else { "Cmd" }}+Tab, $TIMES openings, measured as Aorta is")
+    if failed is .Some(e) { write(r, "FAIL  $e") } else {
+        let (listed, shown, unsettled) = openings(t, TIMES)
+        done_with_target(t)
+        write(r, "        ${sum_up("key to panel on the display's picture", shown, TIMES)}")
+        write(r, "        ${sum_up("key to panel in the window server's list", listed, TIMES)}")
+        write(r, "        First picture not finished: $unsettled")
+    }
+    let_go(t)
+    write(r, "END")
+    0
+}

@@ -1,0 +1,209 @@
+/// What the user can change. One table makes the menu, checks what comes in, and names what is saved, so
+/// `defaults write dev.aorta.switcher view list` and the menu do the same.
+namespace core
+
+/// What a setting can be: one of some values, a number from `low` to `high`, a color, a font, or a list of apps.
+@derive(Copy, Eq) pub enum Kind { Choice, Switch, Number, Color, Font, Apps, Text }
+
+/// `values` are what is saved and what the user reads. `page` is where it stands in the window, "" for nowhere.
+pub struct Setting { key: str, title: str, note: str, page: str, kind: Kind, first: str, values: Vec<(str, str)>, low: u64, high: u64 }
+
+priv fn choice(page: str, key: str, title: str, note: str, first: str, values: Vec<(str, str)>) -> Setting { Setting { key: key.clone(), title: title.clone(), note: note.clone(), page: page.clone(), kind: .Choice, first: first.clone(), values: values.clone(), low: 0, high: 0 } }
+priv fn switch(page: str, key: str, title: str, note: str, first: str) -> Setting { let s = choice(page, key, title, note, first, [("yes", "On"), ("no", "Off")]); s.kind = .Switch; s }
+priv fn number(page: str, key: str, title: str, note: str, first: str, low: u64, high: u64) -> Setting { let s = choice(page, key, title, note, first, []); s.kind = .Number; s.low = low; s.high = high; s }
+priv fn other(page: str, key: str, title: str, note: str, kind: Kind) -> Setting { let s = choice(page, key, title, note, "", []); s.kind = kind; s }
+
+/// A page of the settings window: macOS's symbol for it, how large and heavy, and the colors of its tile from top to bottom and
+/// of the symbol, on a dark Mac and a light one. `apart` leaves room above it. A tile without a color shows all of them.
+pub struct Page { name: str, symbol: str, size: f64, weight: f64, dark: (u32, u32, u32), light: (u32, u32, u32), apart: bool }
+priv fn page(name: str, symbol: str, size: f64, weight: f64, dark: (u32, u32, u32), light: (u32, u32, u32), apart: bool) -> Page { Page { name: name.clone(), symbol: symbol.clone(), size, weight, dark, light, apart } }
+pub fn pages() -> Vec<Page> {
+    [
+        page("Switcher", "paintpalette.fill", 11.5, 0.0, (0, 0, 0xffffff), (0, 0, 0xffffff), false)
+        page("Size & Text", "textformat", 11.0, 0.3, (0x3a3c3e, 0x161616, 0xf4f4f2), (0xf6f6f6, 0xe4e4e4, 0x4a4c50), false)
+        page("Player & Widgets", "inset.filled.bottomthird.rectangle", 11.5, 0.23, (0xde6bff, 0xb12fff, 0xffffff), (0xde6bff, 0xb12fff, 0xffffff), false)
+        page("Apps & Keys", "command", 12.0, 0.0, (0x6a6a68, 0x4f5152, 0xe1e1e1), (0xf2f4f4, 0xe0e2e4, 0x8a8c90), true)
+    ]
+}
+
+/// A card on a page: its heading, and the settings in it from top to bottom. The first one can be `pictures` to choose from.
+pub struct Section { title: str, keys: Vec<str>, pictures: bool }
+priv fn section(title: str, keys: Vec<str>, pictures: bool) -> Section { Section { title: title.clone(), keys: keys.clone(), pictures } }
+
+/// What a page shows. A setting that would change nothing now is not there: nobody has to find out why.
+pub fn sections(page: str, s: Settings) -> Vec<Section> {
+    let icons = s.is("view", "icons")
+    if page == "Switcher" {
+        let back: Vec<str> = ["background"]
+        if s.is("background", "clear") || s.is("background", "blur") || s.is("background", "color") { back.push("color"); back.push("opacity") } else { back.push("strength") }
+        return [section("View", ["view"], true), section("Background", back, true), section("Position on the Screen", ["position"], true), section("", ["highlight"], false)]
+    }
+    if page == "Size & Text" {
+        let text: Vec<str> = ["font", "title", "weight"]
+        if !s.is("view", "list") { text = ["titles"]; if s.is("titles", "yes") { if icons { text.push("names") }; text.push("font"); text.push("title"); text.push("weight") } }
+        if s.is("view", "list") || s.is("titles", "yes") { text.push("subtitles"); if s.is("subtitles", "yes") { text.push("subtitle") } }
+        return [section("Size", ["size", if icons { "icon" } else if s.is("view", "list") { "row" } else { "preview" }], false), section("Text", text, false), section("Spacing", ["padding", "inset", "gap", "corners"], false)]
+    }
+    if page == "Player & Widgets" { return [section("Player", ["music"], false), section("Widgets", ["cpu", "memory", "battery", "network", "disk", "clock"], false)] }
+    [section("Keys", ["letters"], false), section("Apps", ["empty", "rule"], false)]
+}
+
+/// The keys while Cmd is held, for the page that shows them. `core/keys.blood` is what they really do.
+pub fn shortcuts() -> Vec<(str, Vec<(str, Vec<str>)>)> {
+    [
+        ("Music, While ⌘ Tab Is Open", [("Play or Pause", ["Space", "P"]), ("Next Song", [".", "N"]), ("Previous Song", [",", "B"])])
+        ("Windows, While ⌘ Tab Is Open", [("Choose", ["⇥", "←", "→"]), ("Go to Window", ["1", "–", "9"]), ("Change the View", ["V"]), ("Close Window", ["W"]), ("Minimize Window", ["M"]), ("Hide App", ["H"]), ("Quit App", ["Q"]), ("Leave Without Switching", ["esc"])])
+    ]
+}
+
+/// Small letters, for a search. What is not on an American keyboard is left out.
+priv fn lowered(text: str) -> str {
+    let small = "abcdefghijklmnopqrstuvwxyz"
+    let out = ""
+    for i in 0..text.len() {
+        let c = text.byte(i).to_u64()
+        if c >= 65 && c <= 90 { out = "$out${small[c - 65..c - 64]}" } else if c < 128 { out = "$out${text[i..i + 1]}" }
+    }
+    out
+}
+
+/// The one card that a search shows.
+pub fn results(text: str) -> Section { section("", found(text), false) }
+
+/// The settings that have all words of `text` in their name, explanation or values.
+pub fn found(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for one in all_settings() {
+        if one.page.is_empty() || one.kind == .Apps { continue }
+        let all = "${one.title} ${one.note}"
+        for v in one.values { all = "$all ${v.1}" }
+        all = lowered(all)
+        let fits = true
+        for word in lowered(text).split(" ") { if !all.contains(word) { fits = false } }
+        if fits { out.push(one.key.clone()) }
+    }
+    out
+}
+
+pub fn all_settings() -> Vec<Setting> {
+    [
+        choice("Switcher", "view", "View", "Press V in the switcher to change it.", "icons", [("icons", "Icons"), ("windows", "Windows"), ("list", "List")])
+        choice("Switcher", "position", "Position", "", "center", [("center", "Center"), ("top", "Top"), ("bottom", "Bottom"), ("left", "Left"), ("right", "Right")])
+        choice("Switcher", "background", "Background", "", "glass", [("glass", "macOS"), ("frosted", "Frosted"), ("clear", "Clear"), ("blur", "Blur"), ("color", "Color")])
+        other("Switcher", "color", "Color", "", .Color)
+        number("Switcher", "strength", "Strength", "0% is exactly the glass of macOS.", "0", 0, 100)
+        number("Switcher", "opacity", "Strength of the Color", "", "55", 0, 100)
+        choice("Switcher", "highlight", "Mark on the Chosen App", "", "auto", [("auto", "Like macOS"), ("accent", "Accent Color")])
+        choice("Size & Text", "size", "Overall Size", "", "medium", [("small", "S"), ("medium", "M"), ("large", "L")])
+        number("Size & Text", "icon", "Icon Size", "Smaller by itself when many apps are open.", "128", 32, 128)
+        number("Size & Text", "preview", "Preview Width", "", "240", 120, 420)
+        number("Size & Text", "row", "Row Height", "", "42", 28, 90)
+        number("Size & Text", "padding", "Around Everything", "", "21", 0, 48)
+        number("Size & Text", "inset", "Around Each App", "", "6", 0, 32)
+        number("Size & Text", "gap", "Between Apps", "", "0", 0, 32)
+        number("Size & Text", "corners", "Round Corners", "", "56", 0, 80)
+        switch("Size & Text", "titles", "Names", "", "yes")
+        choice("Size & Text", "names", "Show Names For", "", "chosen", [("chosen", "Chosen App"), ("all", "Every App")])
+        other("Size & Text", "font", "Font", "", .Font)
+        number("Size & Text", "title", "Name Size", "", "13", 9, 24)
+        choice("Size & Text", "weight", "Name Weight", "", "semibold", [("regular", "Regular"), ("medium", "Medium"), ("semibold", "Semibold"), ("bold", "Bold")])
+        switch("Size & Text", "subtitles", "Subtitles", "The title of the window, under the name.", "yes")
+        number("Size & Text", "subtitle", "Subtitle Size", "", "11", 8, 20)
+        switch("Player & Widgets", "music", "Player", "Appears under the switcher when something plays.", "yes")
+        switch("Player & Widgets", "cpu", "CPU", "", "yes")
+        switch("Player & Widgets", "memory", "Memory", "", "yes")
+        switch("Player & Widgets", "battery", "Battery", "", "yes")
+        switch("Player & Widgets", "network", "Network", "What comes in each second.", "no")
+        switch("Player & Widgets", "disk", "Free Disk Space", "", "no")
+        switch("Player & Widgets", "clock", "Clock", "", "no")
+        switch("Apps & Keys", "letters", "Right ⌘ and a Letter", "Opens the app whose name starts with it.", "yes")
+        choice("Apps & Keys", "empty", "Apps Without Windows", "", "yes", [("yes", "Show"), ("no", "Hide")])
+        choice("Apps & Keys", "rule", "Apps Ticked Below", "", "hide", [("hide", "Hide Them"), ("only", "Show Only Them")])
+        // Bundle names with commas between them.
+        other("Apps & Keys", "apps", "Ticked Apps", "", .Apps)
+        // The Client ID of the user's own app at Spotify. `aorta spotify` sets it.
+        other("", "spotify", "Spotify Client ID", "", .Text)
+        switch("", "connected", "Connected to Spotify", "", "no")
+    ]
+}
+
+pub struct Settings { priv values: Map<str, str> }
+
+pub fn Settings.new() -> Settings {
+    let values = Map.new<str, str>()
+    for s in all_settings() { values.insert(s.key.clone(), s.first.clone()) }
+    Settings { values }
+}
+
+pub fn Settings.of(s: Settings, key: str) -> str { s.values.lookup(key) ?? "" }
+pub fn Settings.is(s: Settings, key: str, value: str) -> bool { s.of(key) == value }
+
+/// The number of a setting.
+pub fn Settings.points(s: Settings, key: str) -> f64 { (std.num.parse_u64(s.of(key)) ?? 0).to_f64() }
+
+/// False if there is no such setting or it can't be that. Then nothing changes.
+pub fn Settings.set(mut s: Settings, key: str, value: str) -> bool {
+    for one in all_settings() {
+        if one.key != key { continue }
+        let fits = match one.kind {
+            .Color => value.is_empty() || color_in(value) is .Some(_)
+            .Number => { let n = std.num.parse_u64(value) ?? std.u64.MAX; n >= one.low && n <= one.high }
+            .Choice | .Switch => one.values.any({ v => v.0 == value })
+            .Font | .Apps | .Text => true
+        }
+        if fits { s.values.insert(key.clone(), value.clone()) }
+        return fits
+    }
+    false
+}
+
+/// What comes after the present value in the menu, and from the last the first.
+pub fn Settings.after(s: Settings, key: str) -> str {
+    for one in all_settings() { if one.key == key {
+        for i in 0..one.values.len() { if s.is(key, one.values[i].0) { return one.values[(i + 1) % one.values.len()].0.clone() } }
+    } }
+    s.of(key)
+}
+
+pub fn Settings.apps(s: Settings) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in s.of("apps").split(",") { if !a.trim().is_empty() { out.push(a.trim()) } }
+    out
+}
+
+/// The app list with `bundle` ticked, or without if it was.
+pub fn Settings.ticked(s: Settings, bundle: str) -> str {
+    let had = s.apps()
+    let out: Vec<str> = []
+    for a in had { if a != bundle { out.push(a.clone()) } }
+    if out.len() == had.len() { out.push(bundle.clone()) }
+    std.text.join(out, ",")
+}
+
+/// Whether the app list keeps an app out of the panel. An empty list that shows only its apps would show none, so it counts for nothing.
+pub fn Settings.hides(s: Settings, bundle: str) -> bool {
+    let apps = s.apps()
+    if s.is("rule", "only") { !apps.is_empty() && !apps.contains(bundle) } else { apps.contains(bundle) }
+}
+
+pub fn color_in(text: str) -> Option<u32> {
+    if text.len() != 6 { return .None }
+    let out: u32 = 0
+    for i in 0..6u64 {
+        let c = text.byte(i).to_u32()
+        let n = if c >= 48 && c <= 57 { c - 48 } else if c >= 65 && c <= 70 { c - 55 } else if c >= 97 && c <= 102 { c - 87 } else { return .None }
+        out = out * 16 + n
+    }
+    .Some(out)
+}
+pub fn color_text(color: u32) -> str {
+    let out = ""
+    for i in 0..6u64 { let n = ((color >> (20 - 4 * i).to_u32()) & 15).to_u64(); out = "$out${"0123456789abcdef"[n..n + 1]}" }
+    out
+}
+
+/// Whether light text is easier to read on a color than dark text.
+pub fn wants_light(color: u32) -> bool {
+    let r = ((color >> 16) & 255).to_u64(); let g = ((color >> 8) & 255).to_u64(); let b = (color & 255).to_u64()
+    r * 299 + g * 587 + b * 114 < 140_000
+}

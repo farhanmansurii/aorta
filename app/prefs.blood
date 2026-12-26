@@ -1,0 +1,647 @@
+/// The settings window: pages at the left, a small switcher that shows every change at the top, and under it cards with one
+/// line for each setting. It is made of macOS's own controls, and exists only while it is open.
+namespace aorta
+
+priv const WIDE: f64 = 765.0
+priv const HIGH: f64 = 680.0
+priv const SIDE: f64 = 215.0
+priv const PAD: f64 = 20.0
+priv const ROW: f64 = 44.0
+/// The title of the page stands above this.
+priv const HEAD: f64 = 56.0
+/// The preview, and how large the switcher in it is at most.
+priv const STAGE_W: f64 = 509.0
+priv const STAGE_H: f64 = 200.0
+priv const LESS: f64 = 0.6
+/// A line of pictures to choose from.
+priv const PICTURES: f64 = 122.0
+
+// What a control stands for if it is no setting. From `PICK` on, it is a picture, from `APP` on, a tick for an app.
+priv const PAGE: i64 = 1000
+priv const RESET: i64 = 2000
+priv const NO_TINT: i64 = 2001
+priv const SPOTIFY: i64 = 2002
+priv const SEARCH: i64 = 2003
+priv const PICK: i64 = 2100
+priv const APP: i64 = 3000
+
+struct Control { key: str, kind: core.Kind, view: mac.Obj, says: mac.Obj, low: u64, high: u64 }
+
+/// `held` is the slider under the pressed mouse. `busy` while a change comes from this window, which then shows it already.
+/// `preview` is empty, or has the one switcher in `host`, which lies on the `stage`. `finding` is what stands in the search
+/// field, `drawn` which page is there now, and `high` how high it is.
+struct Prefs {
+    window: mac.Obj, page: u64, marks: Vec<mac.Obj>, names: Vec<mac.Obj>, scroll: mac.Obj, title: mac.Obj, controls: Vec<Control>, apps: Vec<str>, fonts: Vec<str>, held: Option<u64>, busy: bool
+    stage: mac.Obj, host: mac.Obj, preview: Vec<Panel>, search: mac.Obj, finding: str, picks: Vec<(str, str)>, drawn: str, high: f64
+}
+
+fn no_prefs() -> Prefs { Prefs { window: mac.NIL, page: 0, marks: [], names: [], scroll: mac.NIL, title: mac.NIL, controls: [], apps: [], fonts: [], held: .None, busy: false, stage: mac.NIL, host: mac.NIL, preview: [], search: mac.NIL, finding: "", picks: [], drawn: "", high: 0.0 } }
+fn Prefs.is_open(p: Prefs) -> bool { !p.window.is_nil() }
+
+@c_fn("aorta_changed")
+pub fn changed(this: mac.Obj, _cmd: mac.Obj, from: mac.Obj) { provide { std.Unsafe } { provide { mac.Mac } { let _ = mac.post(mail_of(this), note(CHANGED, mac.Mac.tag(from).to_u64(), 0)) } } }
+
+fn open_prefs(mut a: App) needs { mac.Mac, std.Unsafe } {
+    if !a.prefs.is_open() {
+        let screen = a.panels[pointed(a)].screen
+        let f = mac.Rect { x: (screen.x + (screen.w - WIDE) / 2.0).floor(), y: screen.y + std.num.max(((screen.h - HIGH) * 0.5).floor(), 0.0), w: WIDE, h: HIGH }
+        // With a title, can be closed and minimized, and the content goes up to the top.
+        let w = mac.Mac.init_window(mac.Mac.alloc(mac.Mac.window_class()), f, 1 | 2 | 4 | 32768, 2, false)
+        mac.Mac.set_released(w, false)
+        mac.Mac.set_title(w, mac.ns("Aorta Settings"))
+        mac.Mac.see_through_title(w, true)
+        mac.Mac.set_title_seen(w, 1)
+        a.prefs.window = w
+        fill_window(mut a)
+    }
+    mac.Mac.come_forward(a.app, true)
+    mac.Mac.show_key(a.prefs.window, 0)
+    // The cursor goes into the search field only when the user puts it there.
+    let _ = mac.Mac.focus(a.prefs.window, .None)
+    sample(mut a)
+}
+
+fn close_prefs(mut a: App) needs { mac.Mac, std.Unsafe } {
+    if !a.prefs.is_open() { return }
+    mac.Mac.close(a.prefs.window)
+    mac.Mac.release(a.prefs.window)
+    a.prefs = no_prefs()
+    if !a.choice.open { a.stats.next = 0 }
+    // Gives back what only the window needed.
+    let _ = mac.Mac.give_back_memory(0, 0)
+    refresh(mut a)
+}
+
+/// Fills the preview with a few of the apps that are open, as the switcher will look.
+fn sample(mut a: App) needs { mac.Mac, std.Unsafe } {
+    if !a.prefs.is_open() || a.panels.is_empty() || a.prefs.stage.is_nil() { return }
+    if a.stats.next == 0 { tick(mut a, true) }
+    if a.prefs.preview.is_empty() {
+        if !a.prefs.host.is_nil() { mac.Mac.remove_view(a.prefs.host) }
+        a.prefs.host = area(a.prefs.stage, mac.Rect { x: 0.0, y: 0.0, w: STAGE_W, h: STAGE_H }, 0, 0.0, 0.0)
+        let root = mac.new_layer(mac.Mac.layer(a.prefs.host))
+        mac.Mac.set_flipped(root, true)
+        a.prefs.preview.push(build_in(a.prefs.host, mac.NIL, root, mac.Rect { x: 0.0, y: 0.0, w: 1600.0, h: 1000.0 }, a.panels[a.on].scale, a.dark, a.settings))
+    }
+    let most: u64 = if a.settings.is("view", "icons") { 5 } else if a.settings.is("view", "windows") { 3 } else { 4 }
+    let rows: Vec<core.Row> = []
+    for r in a.rows { if rows.len() < most { rows.push(r.clone()) } }
+    // Without music, a song of our own shows what the player will look like.
+    let player: Option<Player> = .Some(Player { bundle: "", title: "Song", artist: "Artist", plays: false, cover: 0, length: 214_000, was: 80_000, at: mac.now() })
+    let badge: u64 = 0
+    if a.player is .Some(now) { player = .Some(Player { bundle: now.bundle.clone(), title: now.title.clone(), artist: now.artist.clone(), plays: now.plays, cover: now.cover, length: now.length, was: now.reached(), at: mac.now() }); badge = player_icon(a.player, a.bundles, a.store) }
+    let style = Style { shape: core.shape(a.settings, a.settings.is("music", "yes"), widths(a.settings, a.stats)), spot: "center", font: a.style.font.clone(), weight: a.style.weight }
+    let host = a.prefs.host
+    for p in mut a.prefs.preview {
+        let l = core.layout(rows.len(), p.screen.w, p.screen.h, style.shape)
+        let k = std.num.min(std.num.min((STAGE_W - 24.0) / l.all_w, (STAGE_H - 20.0) / l.all_h), LESS)
+        // It gets smaller towards the lower left corner of the stage.
+        p.corner = mac.Point { x: ((STAGE_W / k - l.all_w) / 2.0).floor(), y: ((STAGE_H / k - l.all_h) / 2.0).floor() }
+        let _ = fill(mut p, rows, 0, a.store, style)
+        fill_strip(mut p, player, badge, a.stats.said, style)
+        if rows.len() > 0 { choose(mut p, std.num.min(1, rows.len() - 1), false) }
+        mac.at_once() { mac.Mac.set_value_at(mac.Mac.layer(host), mac.Mac.real_number(mac.Mac.number_class(), k), mac.ns("sublayerTransform.scale")) }
+    }
+}
+
+// Colors of the window, for a dark and a light Mac.
+priv fn ground_of(dark: bool) -> u32 { if dark { 0x1f1f1f } else { 0xf9f9f9 } }
+priv fn side_of(dark: bool) -> u32 { if dark { 0x282828 } else { 0xffffff } }
+priv fn ink_of(dark: bool) -> u32 { if dark { 0xffffff } else { 0x000000 } }
+
+/// A view that is only a colored area.
+priv fn area(on: mac.Obj, f: mac.Rect, color: u32, strength: f64, radius: f64) -> mac.Obj needs { mac.Mac } {
+    let v = mac.Mac.init_view(mac.Mac.alloc(mac.Mac.view_class()), f)
+    mac.Mac.set_wants_layer(v, true)
+    paint(mac.Mac.layer(v), color, strength)
+    mac.Mac.set_radius(mac.Mac.layer(v), radius)
+    mac.Mac.add_view(on, v)
+    mac.Mac.release(v)
+    v
+}
+
+priv fn label(on: mac.Obj, text: str, f: mac.Rect, size: f64, weight: f64, weak: bool) -> mac.Obj needs { mac.Mac } {
+    let v = mac.Mac.label(mac.Mac.field_class(), mac.ns(text))
+    mac.Mac.set_font(v, mac.Mac.font(mac.Mac.font_class(), size, weight))
+    let c = mac.Mac.color_class()
+    mac.Mac.set_ink(v, if weak { mac.Mac.weak_ink(c) } else { mac.Mac.ink(c) })
+    mac.Mac.set_frame(v, f)
+    mac.Mac.add_view(on, v)
+    v
+}
+
+/// Puts a control at the right end of a line, and lets it tell us when it changes.
+priv fn hear_from(a: App, v: mac.Obj, tag: i64) needs { mac.Mac } {
+    mac.Mac.set_tag(v, tag)
+    mac.Mac.set_target(v, a.menu.ears)
+    mac.Mac.set_action(v, mac.Mac.sel(c"changed:"))
+}
+
+priv fn push_button(a: App, on: mac.Obj, title: str, right: f64, y: f64, tag: i64) needs { mac.Mac } {
+    let b = mac.Mac.text_button(mac.Mac.button_class(), mac.ns(title), a.menu.ears, mac.Mac.sel(c"changed:"))
+    mac.Mac.set_tag(b, tag)
+    mac.Mac.fit_size(b)
+    let w = mac.Mac.frame(b).w
+    let h = mac.Mac.frame(b).h
+    mac.Mac.set_frame(b, mac.Rect { x: right - w, y: y - (h / 2.0).floor(), w, h })
+    mac.Mac.add_view(on, b)
+}
+
+/// The window without a page: the list of pages, and the place for one.
+fn fill_window(mut a: App) needs { mac.Mac, std.Unsafe } {
+    let w = a.prefs.window
+    mac.set_dark(w, a.dark)
+    let whole = mac.Mac.init_view(mac.Mac.alloc(mac.Mac.view_class()), mac.Rect { x: 0.0, y: 0.0, w: WIDE, h: HIGH })
+    mac.Mac.set_content(w, whole)
+    mac.Mac.release(whole)
+    let _ = area(whole, mac.Rect { x: 0.0, y: 0.0, w: WIDE, h: HIGH }, ground_of(a.dark), 1.0, 0.0)
+    let _ = area(whole, mac.Rect { x: 0.0, y: 0.0, w: SIDE, h: HIGH }, side_of(a.dark), 1.0, 0.0)
+    let _ = area(whole, mac.Rect { x: SIDE, y: 0.0, w: 1.0, h: HIGH }, if a.dark { 0x000000 } else { 0xe5e5e5 }, 1.0, 0.0)
+    a.prefs.marks.clear()
+    a.prefs.names.clear()
+    a.prefs.preview.clear()
+    a.prefs.host = mac.NIL
+    a.prefs.drawn = ""
+    let search = mac.Mac.init_view(mac.Mac.alloc(mac.Mac.search_class()), mac.Rect { x: 10.0, y: HIGH - 88.0, w: SIDE - 20.0, h: 28.0 })
+    mac.Mac.set_hint(search, mac.ns("Search Settings"))
+    mac.Mac.set_text(search, mac.ns(a.prefs.finding))
+    hear_from(a, search, SEARCH)
+    mac.Mac.add_view(whole, search)
+    mac.Mac.release(search)
+    a.prefs.search = search
+    let i: u64 = 0
+    // The measures of the sidebar are those of Rex.
+    let y = HIGH - 106.0
+    for one in core.pages() {
+        y -= if one.apart { 45.0 } else { 32.0 }
+        a.prefs.marks.push(area(whole, mac.Rect { x: 10.0, y, w: SIDE - 20.0, h: 32.0 }, ink_of(a.dark), if a.dark { 0.043 } else { 0.04 }, 8.0))
+        tile(mac.Mac.layer(area(whole, mac.Rect { x: 16.0, y: y + 6.0, w: 20.0, h: 20.0 }, 0, 0.0, 0.0)), one, a.dark, a.panels[a.on].scale)
+        a.prefs.names.push(label(whole, one.name, mac.Rect { x: 42.0, y: y + 7.0, w: SIDE - 55.0, h: 17.0 }, 13.0, 0.0, false))
+        // The button over all of it is what one clicks, and what VoiceOver reads.
+        let b = mac.Mac.text_button(mac.Mac.button_class(), mac.ns(one.name), a.menu.ears, mac.Mac.sel(c"changed:"))
+        mac.Mac.set_tag(b, PAGE + i.to_i64())
+        mac.Mac.set_see_through(b, true)
+        mac.Mac.set_frame(b, mac.Rect { x: 10.0, y, w: SIDE - 20.0, h: 32.0 })
+        mac.Mac.add_view(whole, b)
+        i += 1
+    }
+    a.prefs.title = label(whole, "", mac.Rect { x: SIDE + PAD, y: HIGH - 43.0, w: 300.0, h: 22.0 }, 15.0, 0.3, false)
+    a.prefs.stage = area(whole, mac.Rect { x: SIDE + 1.0 + PAD, y: HIGH - HEAD - STAGE_H, w: STAGE_W, h: STAGE_H }, 0x1f4fd0, 1.0, 12.0)
+    mac.soften(mac.Mac.layer(a.prefs.stage))
+    mac.Mac.set_clips(mac.Mac.layer(a.prefs.stage), true)
+    wallpaper(a.prefs.stage, STAGE_W, STAGE_H)
+    // Something behind the glass, so that one sees what kind it is.
+    let page = area(a.prefs.stage, mac.Rect { x: 322.0, y: 98.0, w: 170.0, h: 88.0 }, 0xfbfbfd, 0.95, 8.0)
+    for i in 0u64..5 { let _ = area(page, mac.Rect { x: 14.0, y: 12.0 + i.to_f64() * 14.0, w: if i % 3 == 0 { 90.0 } else { 142.0 }, h: 4.0 }, 0x55585e, 0.8, 2.0) }
+    let scroll = mac.Mac.init_view(mac.Mac.alloc(mac.Mac.scroll_class()), mac.Rect { x: SIDE + 1.0, y: 0.0, w: WIDE - SIDE - 1.0, h: HIGH - HEAD })
+    mac.Mac.set_draws(scroll, false)
+    mac.Mac.set_bar(scroll, true)
+    mac.Mac.set_bar_style(scroll, 1)
+    mac.Mac.set_bar_away(scroll, true)
+    mac.Mac.add_view(whole, scroll)
+    mac.Mac.release(scroll)
+    a.prefs.scroll = scroll
+    fill_page(mut a)
+}
+
+/// The colored tile of a page with its symbol.
+priv fn tile(on: mac.Obj, page: core.Page, dark: bool, scale: f64) needs { mac.Mac, std.Unsafe } {
+    let look = if dark { page.dark } else { page.light }
+    let l = mac.Mac.new(mac.Mac.gradient_class())
+    let colors = mac.Mac.autorelease(mac.Mac.new(mac.Mac.array_class()))
+    // Layers in a window count from the bottom.
+    let shades: Vec<u32> = if look.0 != 0 { [look.1, look.0] } else { [0xa06bff, 0x6a90ff, 0x12b4ff, 0x18d67a, 0xb5cc00, 0xffb300, 0xff7a12, 0xff3b4e, 0xf04fae, 0xa06bff] }
+    for one in shades { let c = mac.color(one, 1.0); mac.Mac.add(colors, c); mac.Mac.release(c) }
+    mac.Mac.set_colors(l, colors)
+    if look.0 == 0 {
+        mac.Mac.set_gradient(l, mac.ns("conic"))
+        mac.Mac.set_start(l, mac.Point { x: 0.5, y: 0.5 })
+        mac.Mac.set_end(l, mac.Point { x: 1.0, y: 1.0 })
+    }
+    mac.Mac.set_frame(l, mac.Rect { x: 0.0, y: 0.0, w: 20.0, h: 20.0 })
+    mac.Mac.set_radius(l, 5.0)
+    edge(l, 0xffffff, 0.14)
+    mac.Mac.set_shadow(l, 0.18)
+    mac.Mac.set_shadow_radius(l, 0.5)
+    mac.Mac.set_shadow_offset(l, mac.Point { x: 0.0, y: -0.5 })
+    mac.Mac.add_layer(on, l)
+    mac.Mac.release(l)
+    let ink = mac.color(look.2, 1.0)
+    let s = mac.new_layer(on)
+    // Where the eye sees the middle of each.
+    let x = if page.symbol == "paintpalette.fill" { 0.0 } else { 0.5 }
+    let up = if page.symbol == "command" { 1.5 } else { 0.5 }
+    put_symbol(s, page.symbol, page.size, page.weight, scale, ink, core.Box { x, y: up, w: 20.0, h: 20.0 })
+    mac.Mac.release(ink)
+}
+
+/// The colors behind the preview and the pictures.
+priv fn wallpaper(on: mac.Obj, w: f64, h: f64) needs { mac.Mac } {
+    let l = mac.Mac.new(mac.Mac.gradient_class())
+    let colors = mac.Mac.autorelease(mac.Mac.new(mac.Mac.array_class()))
+    for one in [0x0f2f8fu32, 0x2f6bf0, 0x8a5cf5, 0xf0709a] { let c = mac.color(one, 1.0); mac.Mac.add(colors, c); mac.Mac.release(c) }
+    mac.Mac.set_colors(l, colors)
+    mac.Mac.set_start(l, mac.Point { x: 0.0, y: 0.0 })
+    mac.Mac.set_end(l, mac.Point { x: 1.0, y: 1.0 })
+    mac.Mac.set_frame(l, mac.Rect { x: 0.0, y: 0.0, w, h })
+    mac.Mac.add_layer(mac.Mac.layer(on), l)
+    mac.Mac.release(l)
+}
+
+priv fn number_text(key: str, n: u64) -> str { if key == "opacity" || key == "strength" { "$n%" } else { "$n pt" } }
+
+/// The settings after which others come or go.
+priv fn moves_others(key: str) -> bool { let all: Vec<str> = ["view", "background", "color", "titles", "subtitles", "position"]; all.contains(key) }
+
+/// The cards of the page, from the top down. If it is there already, it stays where it was scrolled to.
+fn fill_page(mut a: App) needs { mac.Mac, std.Unsafe } {
+    let finds = !a.prefs.finding.is_empty()
+    let page = core.pages()[a.prefs.page].name
+    let apps_page = page == "Apps & Keys" && !finds
+    mac.Mac.set_text(a.prefs.title, mac.ns(if finds { "Results" } else { page }))
+    for i in 0..a.prefs.marks.len() {
+        let here = i == a.prefs.page && !finds
+        mac.Mac.set_hidden(a.prefs.marks[i], !here)
+        mac.Mac.set_font(a.prefs.names[i], mac.Mac.font(mac.Mac.font_class(), 13.0, if here { 0.3 } else { 0.0 }))
+    }
+    // How far the page was scrolled, from its top.
+    let was = if a.prefs.drawn == "$page ${a.prefs.finding}" { let v = mac.Mac.seen_part(a.prefs.scroll); a.prefs.high - v.y - v.h } else { 0.0 }
+    a.prefs.drawn = "$page ${a.prefs.finding}"
+    a.prefs.controls.clear()
+    a.prefs.picks.clear()
+    a.prefs.held = .None
+    a.prefs.apps.clear()
+    let cards = core.sections(page, a.settings)
+    if finds { cards = []; cards.push(core.results(a.prefs.finding)) }
+    let named: Vec<(str, str, i32)> = []
+    if apps_page {
+        for p in a.book.programs { let b = a.bundles.lookup(p.pid) ?? ""; if !b.is_empty() && !named.any({ x => x.0 == b }) { named.push((b, p.name.clone(), p.pid)) } }
+        // Apps in the list that don't run now can be taken out too.
+        for t in a.settings.apps() { if !named.any({ x => x.0 == t }) { named.push((t.clone(), t.clone(), 0)) } }
+    }
+    // Nothing on the page with the apps changes how the switcher looks.
+    mac.Mac.set_hidden(a.prefs.stage, apps_page)
+    let shown = HIGH - HEAD - (if apps_page { 0.0 } else { STAGE_H + 10.0 })
+    let w = WIDE - SIDE - 1.0
+    mac.Mac.set_frame(a.prefs.scroll, mac.Rect { x: SIDE + 1.0, y: 0.0, w, h: shown })
+    let need: f64 = 62.0
+    for one in cards { need += lines_h(a, one) + 14.0 + (if one.title.is_empty() { 0.0 } else { HEADING }) }
+    if !named.is_empty() { need += named.len().to_f64() * 38.0 + 14.0 }
+    if apps_page { for group in core.shortcuts() { need += HEADING + group.1.len().to_f64() * KEY_ROW + 14.0 } }
+    let h = std.num.max(need, shown)
+    let doc = mac.Mac.init_view(mac.Mac.alloc(mac.Mac.view_class()), mac.Rect { x: 0.0, y: 0.0, w, h })
+    let y = h - 4.0
+    if apps_page { for group in core.shortcuts() { y = keys_card(a, doc, group.0, group.1, y) - 14.0 } }
+    for one in cards {
+        if !one.title.is_empty() { y -= HEADING; let _ = label(doc, one.title, mac.Rect { x: PAD + 10.0, y: y + 7.0, w: 300.0, h: 18.0 }, 13.0, 0.3, false) }
+        y = card(mut a, doc, one, y) - 14.0
+    }
+    if !named.is_empty() { y = app_card(mut a, doc, named, y) - 14.0 }
+    if !finds { push_button(a, doc, "Reset This Page", w - PAD, y - 18.0, RESET) } else if cards[0].keys.is_empty() { let _ = label(doc, "No setting has this name.", mac.Rect { x: PAD + 10.0, y: y - 20.0, w: 300.0, h: 18.0 }, 13.0, 0.0, true) }
+    a.prefs.high = h
+    mac.Mac.set_page(a.prefs.scroll, doc)
+    mac.Mac.scroll_to(doc, mac.Point { x: 0.0, y: std.num.max(h - was - shown, 0.0) })
+    mac.Mac.release(doc)
+}
+
+priv const HEADING: f64 = 32.0
+priv const KEY_ROW: f64 = 34.0
+
+/// What can be pressed, with keys that look like keys.
+priv fn keys_card(a: App, doc: mac.Obj, title: str, lines: Vec<(str, Vec<str>)>, top: f64) -> f64 needs { mac.Mac } {
+    let ink = ink_of(a.dark)
+    let _ = label(doc, title, mac.Rect { x: PAD + 10.0, y: top - HEADING + 7.0, w: 300.0, h: 18.0 }, 13.0, 0.3, false)
+    let y = top - HEADING
+    let high = lines.len().to_f64() * KEY_ROW
+    let frame = area(doc, mac.Rect { x: PAD, y: y - high, w: STAGE_W, h: high }, ink, 0.035, 10.0)
+    edge(mac.Mac.layer(frame), ink, 0.16)
+    for i in 0..lines.len() {
+        if i > 0 { hairline(doc, y, ink) }
+        y -= KEY_ROW
+        line(doc, lines[i].0, "", y + KEY_ROW / 2.0)
+        let right = PAD + STAGE_W - 12.0
+        for k in 0..lines[i].1.len() {
+            let name = lines[i].1[lines[i].1.len() - 1 - k]
+            // A dash stands between two keys, and is none.
+            if name == "–" { right -= 14.0; mac.Mac.set_align(label(doc, name, mac.Rect { x: right, y: y + 9.0, w: 14.0, h: 16.0 }, 12.0, 0.0, true), 1); right -= 5.0; continue }
+            let wide: f64 = if name == "Space" { 48.0 } else if name == "esc" { 32.0 } else { 22.0 }
+            right -= wide
+            let cap = area(doc, mac.Rect { x: right, y: y + 6.0, w: wide, h: 22.0 }, ink, 0.07, 5.0)
+            edge(mac.Mac.layer(cap), ink, 0.2)
+            mac.Mac.set_align(label(doc, name, mac.Rect { x: right, y: y + 9.0, w: wide, h: 16.0 }, 12.0, 0.23, false), 1)
+            right -= 5.0
+        }
+    }
+    y
+}
+
+/// How high a card is. Spotify stands under the player it belongs to.
+priv fn lines_h(a: App, c: core.Section) -> f64 {
+    let n = c.keys.len() + (if c.keys.contains("music") { 1 } else { 0 })
+    if c.pictures { PICTURES + (n - 1).to_f64() * ROW } else { n.to_f64() * ROW }
+}
+
+/// A frame with one line for each setting. Gives where it ends.
+priv fn card(mut a: App, doc: mac.Obj, c: core.Section, top: f64) -> f64 needs { mac.Mac, std.Unsafe } {
+    let high = lines_h(a, c)
+    if high <= 0.0 { return top }
+    let w = STAGE_W
+    let ink = ink_of(a.dark)
+    let frame = area(doc, mac.Rect { x: PAD, y: top - high, w, h: high }, ink, 0.035, 10.0)
+    edge(mac.Mac.layer(frame), ink, 0.16)
+    let y = top
+    let all = core.all_settings()
+    for i in 0..c.keys.len() {
+        if i > 0 { hairline(doc, y, ink) }
+        for one in all {
+            if one.key != c.keys[i] { continue }
+            if i == 0 && c.pictures { pictures(mut a, doc, one, y); y -= PICTURES; continue }
+            y -= ROW
+            line(doc, one.title, one.note, y + ROW / 2.0)
+            control(mut a, doc, one, PAD + w - 12.0, y + ROW / 2.0)
+            if one.key == "music" {
+                hairline(doc, y, ink)
+                y -= ROW
+                line(doc, "Spotify", spotify_says(a), y + ROW / 2.0)
+                push_button(a, doc, if a.settings.is("connected", "yes") { "Disconnect" } else { "Connect…" }, PAD + w - 12.0, y + ROW / 2.0, SPOTIFY)
+            }
+        }
+    }
+    top - high
+}
+
+priv fn hairline(doc: mac.Obj, y: f64, ink: u32) needs { mac.Mac } { let _ = area(doc, mac.Rect { x: PAD + 10.0, y, w: STAGE_W - 20.0, h: 1.0 }, ink, 0.07, 0.0) }
+
+/// The name of a setting and, if it needs one, a short explanation.
+priv fn line(doc: mac.Obj, title: str, about: str, mid: f64) needs { mac.Mac } {
+    let left = PAD + 10.0
+    if about.is_empty() { let _ = label(doc, title, mac.Rect { x: left, y: mid - 9.0, w: 270.0, h: 18.0 }, 13.0, 0.0, false); return }
+    let _ = label(doc, title, mac.Rect { x: left, y: mid - 1.0, w: 270.0, h: 18.0 }, 13.0, 0.0, false)
+    let _ = label(doc, about, mac.Rect { x: left, y: mid - 17.0, w: 330.0, h: 15.0 }, 11.0, 0.0, true)
+}
+
+priv fn app_card(mut a: App, doc: mac.Obj, named: Vec<(str, str, i32)>, top: f64) -> f64 needs { mac.Mac } {
+    let ink = ink_of(a.dark)
+    let tall = named.len().to_f64() * 38.0
+    let frame = area(doc, mac.Rect { x: PAD, y: top - tall, w: STAGE_W, h: tall }, ink, 0.035, 10.0)
+    edge(mac.Mac.layer(frame), ink, 0.16)
+    let ticked = a.settings.apps()
+    for i in 0..named.len() {
+        let mid = top - i.to_f64() * 38.0 - 19.0
+        if i > 0 { hairline(doc, mid + 19.0, ink) }
+        let icon = area(doc, mac.Rect { x: PAD + 10.0, y: mid - 12.0, w: 24.0, h: 24.0 }, ink, 0.0, 0.0)
+        mac.Mac.set_contents(mac.Mac.layer(icon), mac.obj(a.store.icons.lookup(named[i].2) ?? 0).some())
+        let _ = label(doc, named[i].1, mac.Rect { x: PAD + 42.0, y: mid - 9.0, w: 300.0, h: 18.0 }, 13.0, 0.0, false)
+        let _ = add_switch(a, doc, ticked.contains(named[i].0), PAD + STAGE_W - 12.0, mid, APP + i.to_i64())
+        a.prefs.apps.push(named[i].0.clone())
+    }
+    top - tall
+}
+
+/// One picture for each value, with a ring around the chosen one.
+priv fn pictures(mut a: App, doc: mac.Obj, s: core.Setting, top: f64) needs { mac.Mac, std.Unsafe } {
+    let n = s.values.len().to_f64()
+    let gap: f64 = 14.0
+    let w = ((STAGE_W - 28.0 - (n - 1.0) * gap) / n).floor()
+    let h: f64 = 72.0
+    for i in 0..s.values.len() {
+        let chosen = a.settings.is(s.key, s.values[i].0)
+        let x = PAD + 14.0 + i.to_f64() * (w + gap)
+        let y = top - 16.0 - h
+        if chosen {
+            let ring = mac.Mac.layer(area(doc, mac.Rect { x: x - 4.0, y: y - 4.0, w: w + 8.0, h: h + 8.0 }, 0, 0.0, 14.0))
+            mac.soften(ring)
+            mac.Mac.set_border_color(ring, mac.Mac.plain_color(mac.Mac.accent(mac.Mac.color_class())))
+            mac.Mac.set_border_width(ring, 2.5)
+        }
+        let v = area(doc, mac.Rect { x, y, w, h }, 0, 0.0, 10.5)
+        mac.soften(mac.Mac.layer(v))
+        mac.Mac.set_clips(mac.Mac.layer(v), true)
+        wallpaper(v, w, h)
+        drawing(a, v, s.key, s.values[i].0, w, h)
+        let name = label(doc, s.values[i].1, mac.Rect { x: x - 6.0, y: y - 24.0, w: w + 12.0, h: 16.0 }, 11.0, if chosen { 0.3 } else { 0.0 }, !chosen)
+        mac.Mac.set_align(name, 1)
+        let b = mac.Mac.text_button(mac.Mac.button_class(), mac.ns("${s.title}: ${s.values[i].1}"), a.menu.ears, mac.Mac.sel(c"changed:"))
+        mac.Mac.set_tag(b, PICK + a.prefs.picks.len().to_i64())
+        mac.Mac.set_see_through(b, true)
+        mac.Mac.set_frame(b, mac.Rect { x, y: y - 24.0, w, h: h + 24.0 })
+        mac.Mac.add_view(doc, b)
+        a.prefs.picks.push((s.key.clone(), s.values[i].0.clone()))
+    }
+}
+
+/// What a value looks like, very small.
+priv fn drawing(a: App, on: mac.Obj, key: str, value: str, w: f64, h: f64) needs { mac.Mac } {
+    let hues: [u32; 5] = [0x5ac8fa, 0x34c759, 0xffb340, 0xff5a5f, 0xbf7bff]
+    if key == "position" {
+        let _ = area(on, mac.Rect { x: 0.0, y: h - 5.0, w, h: 5.0 }, 0xffffff, 0.28, 0.0)
+        let (pw, ph) = ((w * 0.46).floor(), 14.0f64)
+        let x = if value == "left" { 5.0 } else if value == "right" { w - pw - 5.0 } else { ((w - pw) / 2.0).floor() }
+        let y = if value == "top" { h - ph - 10.0 } else if value == "bottom" { 6.0 } else { ((h - ph) / 2.0).floor() }
+        let p = area(on, mac.Rect { x, y, w: pw, h: ph }, 0xffffff, 0.92, 5.0)
+        for i in 0..3u64 { let _ = area(p, mac.Rect { x: (pw / 2.0).floor() - 13.0 + i.to_f64() * 9.0, y: 4.0, w: 6.0, h: 6.0 }, hues[i], 1.0, 2.0) }
+        return
+    }
+    if key == "background" {
+        // Lines behind it show how clear it is.
+        for i in 0u64..7 { let _ = area(on, mac.Rect { x: 6.0, y: 5.0 + i.to_f64() * 10.0, w: w - 12.0, h: 3.0 }, 0xffffff, 0.6, 1.5) }
+        let own = core.color_in(a.settings.of("color")) ?? (if a.dark { 0x1e1e1e } else { 0xf5f5f4 })
+        let look: (u32, f64, f64) = if value == "glass" { (0x2a3fae, 0.35, 0.75) } else if value == "frosted" { (0x7f86ee, 0.93, 0.6) } else if value == "clear" { (0xffffff, 0.1, 0.4) } else if value == "blur" { (if a.dark { 0x33384a } else { 0xd9dcec }, 0.95, 0.12) } else { (own, 1.0, 0.12) }
+        let p = area(on, mac.Rect { x: 11.0, y: 15.0, w: w - 22.0, h: h - 30.0 }, look.0, look.1, 13.0)
+        mac.soften(mac.Mac.layer(p))
+        edge(mac.Mac.layer(p), 0xffffff, look.2)
+        mac.Mac.set_border_width(mac.Mac.layer(p), 1.0)
+        return
+    }
+    if value == "windows" {
+        for i in 0..3u64 {
+            let x = (w / 2.0).floor() - 66.0 + i.to_f64() * 45.0
+            if i == 1 { let _ = area(on, mac.Rect { x: x - 3.0, y: 17.0, w: 48.0, h: 40.0 }, 0xffffff, 0.45, 6.0) }
+            let v = area(on, mac.Rect { x, y: 26.0, w: 42.0, h: 28.0 }, 0xffffff, 0.95, 3.0)
+            let _ = area(v, mac.Rect { x: 0.0, y: 23.0, w: 42.0, h: 5.0 }, 0xc9ccd6, 1.0, 0.0)
+            let _ = area(v, mac.Rect { x: 5.0, y: 5.0, w: 32.0, h: 13.0 }, hues[i], 0.55, 2.0)
+            let _ = area(on, mac.Rect { x: x + 9.0, y: 20.0, w: 24.0, h: 3.0 }, 0xffffff, 0.9, 1.5)
+        }
+        return
+    }
+    if value == "list" {
+        let p = area(on, mac.Rect { x: (w / 2.0).floor() - 38.0, y: 7.0, w: 76.0, h: 58.0 }, 0xffffff, 0.2, 9.0)
+        for i in 0..4u64 {
+            let y = 44.0 - i.to_f64() * 12.5
+            if i == 1 { let _ = area(p, mac.Rect { x: 4.0, y: y - 2.0, w: 68.0, h: 12.0 }, 0xffffff, 0.35, 4.0) }
+            let _ = area(p, mac.Rect { x: 8.0, y, w: 8.0, h: 8.0 }, hues[i], 1.0, 2.5)
+            let _ = area(p, mac.Rect { x: 21.0, y: y + 2.5, w: if i % 2 == 0 { 40.0 } else { 30.0 }, h: 3.0 }, 0xffffff, 0.92, 1.5)
+        }
+        return
+    }
+    let p = area(on, mac.Rect { x: (w / 2.0).floor() - 60.0, y: 18.0, w: 120.0, h: 36.0 }, 0xffffff, 0.2, 13.0)
+    for i in 0..4u64 {
+        let x = 11.0 + i.to_f64() * 26.0
+        if i == 1 { let _ = area(p, mac.Rect { x: x - 2.0, y: 7.0, w: 24.0, h: 24.0 }, 0xffffff, 0.45, 7.5) }
+        let _ = area(p, mac.Rect { x, y: 9.0, w: 20.0, h: 20.0 }, hues[i], 1.0, 6.0)
+    }
+}
+
+priv fn add_switch(a: App, on: mac.Obj, is_on: bool, right: f64, mid: f64, tag: i64) -> mac.Obj needs { mac.Mac } {
+    let v = mac.Mac.init_view(mac.Mac.alloc(mac.Mac.switch_class()), mac.Rect { x: 0.0, y: 0.0, w: 40.0, h: 24.0 })
+    mac.Mac.set_control_size(v, 2)
+    mac.Mac.fit_size(v)
+    let f = mac.Mac.frame(v)
+    mac.Mac.set_frame(v, mac.Rect { x: right - f.w, y: mid - (f.h / 2.0).floor(), w: f.w, h: f.h })
+    mac.Mac.set_state(v, if is_on { 1 } else { 0 })
+    hear_from(a, v, tag)
+    mac.Mac.add_view(on, v)
+    mac.Mac.release(v)
+    v
+}
+
+/// The control of one setting, at the right end of its line.
+priv fn control(mut a: App, on: mac.Obj, s: core.Setting, right: f64, mid: f64) needs { mac.Mac, std.Unsafe } {
+    let tag = a.prefs.controls.len().to_i64()
+    let view = mac.NIL
+    let says = mac.NIL
+    if s.kind == .Switch { view = add_switch(a, on, a.settings.is(s.key, "yes"), right, mid, tag) }
+    if s.key == "size" {
+        view = mac.Mac.init_view(mac.Mac.alloc(mac.Mac.segments_class()), mac.Rect { x: right - 150.0, y: mid - 12.0, w: 150.0, h: 24.0 })
+        mac.Mac.set_segments(view, s.values.len().to_i64())
+        for i in 0..s.values.len() {
+            mac.Mac.set_segment(view, mac.ns(s.values[i].1), i.to_i64())
+            mac.Mac.set_segment_width(view, 44.0, i.to_i64())
+            if a.settings.is(s.key, s.values[i].0) { mac.Mac.choose_segment(view, i.to_i64()) }
+        }
+        mac.Mac.fit_size(view)
+        let f = mac.Mac.frame(view)
+        mac.Mac.set_frame(view, mac.Rect { x: right - f.w, y: mid - (f.h / 2.0).floor(), w: f.w, h: f.h })
+        hear_from(a, view, tag)
+        mac.Mac.add_view(on, view)
+        mac.Mac.release(view)
+    } else if s.kind == .Choice || s.kind == .Font {
+        view = mac.Mac.init_popup(mac.Mac.alloc(mac.Mac.popup_class()), mac.Rect { x: right - 210.0, y: mid - 13.0, w: 210.0, h: 26.0 }, false)
+        let chosen: i64 = 0
+        if s.kind == .Font {
+            a.prefs.fonts = ["", "mono"]
+            mac.Mac.add_title(view, mac.ns("System"))
+            mac.Mac.add_title(view, mac.ns("System Mono"))
+            let all = mac.Mac.families(mac.Mac.fonts(mac.Mac.fonts_class()))
+            for i in 0..mac.Mac.count(all) { let name = mac.text_of(mac.Mac.at(all, i)); if name.starts_with(".") { continue }; mac.Mac.add_title(view, mac.ns(name)); a.prefs.fonts.push(name) }
+            for i in 0..a.prefs.fonts.len() { if s.kind == .Font && a.settings.is(s.key, a.prefs.fonts[i]) { chosen = i.to_i64() } }
+        } else {
+            for i in 0..s.values.len() { mac.Mac.add_title(view, mac.ns(s.values[i].1)); if a.settings.is(s.key, s.values[i].0) { chosen = i.to_i64() } }
+        }
+        mac.Mac.choose_item(view, chosen)
+        // Only the value and two small arrows.
+        mac.Mac.set_bordered(view, false)
+        mac.Mac.set_align(view, 2)
+        mac.Mac.fit_size(view)
+        let f = mac.Mac.frame(view)
+        mac.Mac.set_frame(view, mac.Rect { x: right - f.w, y: mid - (f.h / 2.0).floor(), w: f.w, h: f.h })
+        hear_from(a, view, tag)
+        mac.Mac.add_view(on, view)
+        mac.Mac.release(view)
+    }
+    if s.kind == .Number {
+        let now = std.num.parse_u64(a.settings.of(s.key)) ?? s.low
+        view = mac.Mac.init_view(mac.Mac.alloc(mac.Mac.slider_class()), mac.Rect { x: right - 246.0, y: mid - 12.0, w: 190.0, h: 24.0 })
+        mac.Mac.set_least(view, s.low.to_f64())
+        mac.Mac.set_most(view, s.high.to_f64())
+        mac.Mac.set_number(view, now.to_f64())
+        mac.Mac.set_view_says(view, mac.ns(s.title))
+        hear_from(a, view, tag)
+        mac.Mac.add_view(on, view)
+        mac.Mac.release(view)
+        says = label(on, number_text(s.key, now), mac.Rect { x: right - 52.0, y: mid - 9.0, w: 52.0, h: 18.0 }, 12.0, 0.0, true)
+        mac.Mac.set_align(says, 2)
+    }
+    if s.kind == .Color {
+        view = mac.Mac.init_view(mac.Mac.alloc(mac.Mac.well_class()), mac.Rect { x: right - 44.0, y: mid - 12.0, w: 44.0, h: 24.0 })
+        let c = core.color_in(a.settings.of(s.key)) ?? ground_of(a.dark)
+        mac.Mac.set_picked(view, mac.rich(c, 1.0))
+        mac.Mac.set_target(view, a.menu.ears)
+        mac.Mac.set_action(view, mac.Mac.sel(c"colored:"))
+        mac.Mac.add_view(on, view)
+        mac.Mac.release(view)
+        if !a.settings.of(s.key).is_empty() { push_button(a, on, "None", right - 54.0, mid, NO_TINT) }
+    }
+    a.prefs.controls.push(Control { key: s.key.clone(), kind: s.kind, view, says, low: s.low, high: s.high })
+}
+
+/// Someone used a control.
+fn control_changed(mut a: App, tag: i64) needs { mac.Mac, Own, std.Unsafe } {
+    if !a.prefs.is_open() { return }
+    if tag >= APP {
+        let i = (tag - APP).to_u64()
+        if i < a.prefs.apps.len() { let next = a.settings.ticked(a.prefs.apps[i]); from_window(mut a, "apps", next) }
+        return
+    }
+    if tag == SEARCH {
+        let text = mac.text_of(mac.Mac.text_in_field(a.prefs.search)).trim()
+        if text != a.prefs.finding { a.prefs.finding = text; fill_page(mut a) }
+        return
+    }
+    if tag >= PICK {
+        let i = (tag - PICK).to_u64()
+        if i < a.prefs.picks.len() { let (key, value) = a.prefs.picks[i].clone(); from_window(mut a, key, value) }
+        return
+    }
+    if tag == SPOTIFY { use_spotify(mut a); fill_page(mut a); return }
+    if tag == NO_TINT { change_setting(mut a, "color", ""); return }
+    if tag == RESET {
+        let page = core.pages()[a.prefs.page].name
+        a.prefs.busy = true
+        for one in core.all_settings() { if one.page == page && !a.settings.is(one.key, one.first) { change_setting(mut a, one.key, one.first) } }
+        a.prefs.busy = false
+        write_menu(mut a)
+        fill_page(mut a)
+        return
+    }
+    if tag >= PAGE { a.prefs.page = (tag - PAGE).to_u64(); a.prefs.finding = ""; mac.Mac.set_text(a.prefs.search, mac.ns("")); fill_page(mut a); return }
+    let i = tag.to_u64()
+    if tag < 0 || i >= a.prefs.controls.len() { return }
+    let c = a.prefs.controls[i].clone()
+    if c.kind == .Switch { from_window(mut a, c.key, if mac.Mac.state(c.view) == 1 { "yes" } else { "no" }) }
+    if c.kind == .Number { set_number_of(mut a, i, (mac.Mac.number_of(c.view) + 0.5).to_u64()) }
+    if c.kind == .Font { let n = mac.Mac.chosen_item(c.view).to_u64(); if n < a.prefs.fonts.len() { let f = a.prefs.fonts[n].clone(); from_window(mut a, c.key, f) } }
+    if c.kind == .Choice { for one in core.all_settings() { if one.key == c.key { let n = (if c.key == "size" { mac.Mac.chosen_segment(c.view) } else { mac.Mac.chosen_item(c.view) }).to_u64(); if n < one.values.len() { from_window(mut a, c.key, one.values[n].0) } } } }
+}
+
+/// A change that this window shows already.
+priv fn from_window(mut a: App, key: str, value: str) needs { mac.Mac, Own, std.Unsafe } { a.prefs.busy = true; change_setting(mut a, key, value); a.prefs.busy = false; if moves_others(key) { fill_page(mut a) } }
+
+priv fn set_number_of(mut a: App, i: u64, n: u64) needs { mac.Mac, Own, std.Unsafe } {
+    let c = a.prefs.controls[i].clone()
+    if a.settings.is(c.key, "$n") { return }
+    mac.Mac.set_text(c.says, mac.ns(number_text(c.key, n)))
+    from_window(mut a, c.key, "$n")
+}
+
+/// Gives everything back if the window was closed.
+fn follow_window(mut a: App) needs { mac.Mac, std.Unsafe } {
+    if a.prefs.is_open() && !mac.Mac.is_visible(a.prefs.window) && !mac.Mac.is_small(a.prefs.window) { close_prefs(mut a) }
+}
+
+/// Mouse and keys of the window that macOS must not have. A slider of macOS keeps the whole program waiting while it is
+/// dragged, so we drag it ourselves, and the panel follows at once.
+fn prefs_take(mut a: App, e: mac.Obj, kind: u64) -> bool needs { mac.Mac, Own, std.Unsafe } {
+    if !a.prefs.is_open() || mac.Mac.window_number(e) != mac.Mac.window_number(a.prefs.window) { return false }
+    // Cmd+W, as in every window.
+    if kind == 10 && mac.Mac.key_of_event(e) == 13 && mac.Mac.mods(e) & core.COMMAND != 0 { close_prefs(mut a); return true }
+    let m = mac.Mac.event_place(e)
+    if kind == 1 && m.y < mac.Mac.frame(a.prefs.scroll).h {
+        for i in 0..a.prefs.controls.len() {
+            if a.prefs.controls[i].kind != .Number { continue }
+            let f = mac.Mac.rect_in(a.prefs.controls[i].view, mac.Mac.bounds(a.prefs.controls[i].view), .None)
+            if m.x >= f.x - 4.0 && m.x <= f.x + f.w + 4.0 && m.y >= f.y && m.y <= f.y + f.h { a.prefs.held = .Some(i) }
+        }
+    }
+    let .Some(i) = a.prefs.held else { return false }
+    if kind == 2 { a.prefs.held = .None; return true }
+    if kind != 1 && kind != 6 { return false }
+    let c = a.prefs.controls[i].clone()
+    let f = mac.Mac.rect_in(c.view, mac.Mac.bounds(c.view), .None)
+    // The knob is about 20 points wide, and its middle is what follows the mouse.
+    let part = std.num.clamp((m.x - f.x - 10.0) / (f.w - 20.0), 0.0, 1.0)
+    let n = c.low + (part * (c.high - c.low).to_f64() + 0.5).to_u64()
+    mac.Mac.set_number(c.view, n.to_f64())
+    set_number_of(mut a, i, n)
+    true
+}

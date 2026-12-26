@@ -1,0 +1,150 @@
+/// The hands and eyes of the speed test. They work from outside: they send keys as a keyboard does and look at the
+/// screen as macOS shows it. So Aorta and any other switcher are measured in exactly the same way.
+///
+/// Start: right before Tab goes down is sent to macOS, with Cmd already held.
+/// End 1, "listed": the window server says that the panel's window is on the screen.
+/// End 2, "shown": the time that macOS gives for the first picture of the screen on which the panel can be seen.
+/// End 2 is what counts for S1.1. It leaves out only the time that the display itself needs to light up.
+namespace aorta
+
+const TAB: u16 = 48
+const ESCAPE: u16 = 53
+const CMD: u16 = 55
+const ALT: u16 = 58
+
+/// Which switcher is measured, and with which key.
+@derive(Copy) struct Target { pid: i32, hold: u16, flag: u64, window: u32, frame: mac.Rect, eyes: Option<mac.Eyes>, source: mac.Obj }
+
+struct Sample { listed: Option<u64>, shown: Option<u64>, settled: bool }
+
+fn new_target(pid: i32, alt: bool) -> Target needs { mac.Mac } {
+    Target { pid, hold: if alt { ALT } else { CMD }, flag: if alt { core.OPTION | 0x20 } else { core.COMMAND | 0x8 }, window: 0, frame: mac.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, eyes: .None, source: mac.Mac.event_source(1) }
+}
+
+/// Sends one key. `mark` goes along with it.
+fn send(source: mac.Obj, code: u16, down: bool, flags: u64, mark: u64) needs { mac.Mac } {
+    let e = mac.Mac.new_key(source, code, down)
+    if e.is_nil() { return }
+    mac.Mac.set_flags(e, flags)
+    if mark != 0 { mac.Mac.set_event_field(e, mac.OWN_DATA, mark.to_i64()) }
+    mac.Mac.post(0, e)
+    mac.Mac.release(e)
+}
+fn hold(t: Target) needs { mac.Mac } { send(t.source, t.hold, true, t.flag, 0) }
+fn let_go(t: Target) needs { mac.Mac } { send(t.source, t.hold, false, 0, 0) }
+fn tap_key(t: Target, code: u16, mark: u64) needs { mac.Mac } { send(t.source, code, true, t.flag, mark); send(t.source, code, false, t.flag, 0) }
+
+fn pause(ms: u64) needs { mac.Mac } { let _ = mac.Mac.sleep_us((ms * 1000).to_u32()) }
+
+/// Large windows of a program that are visible now.
+fn visible_of(pid: i32) -> Vec<mac.Shown> needs { mac.Mac, std.Unsafe } {
+    let out: Vec<mac.Shown> = []
+    for w in mac.window_server(mac.ON_SCREEN) { if w.pid == pid && w.alpha > 0.01 && w.frame.w * w.frame.h > 10_000.0 { out.push(w.clone()) } }
+    out
+}
+
+/// Opens the switcher once to learn which window its panel is and where. Then watches that part of the screen.
+fn find_panel(mut t: Target) -> Option<str> needs { mac.Mac, std.Unsafe } {
+    let before = visible_of(t.pid)
+    hold(t)
+    tap_key(t, TAB, 0)
+    let best = 0.0
+    for _ in 0..40 {
+        pause(25)
+        for w in visible_of(t.pid) {
+            if before.any({ b => b.id == w.id }) || w.frame.w * w.frame.h <= best { continue }
+            best = w.frame.w * w.frame.h
+            t.window = w.id
+            t.frame = w.frame
+        }
+        if t.window != 0 { break }
+    }
+    pause(150)
+    tap_key(t, ESCAPE, 0)
+    let_go(t)
+    pause(400)
+    if t.window == 0 { return .Some("no panel came up within a second") }
+    if !mac.Mac.may_capture() { return .None }
+    match mac.open_eyes(t.frame) {
+        .Ok(e) => { t.eyes = .Some(e); pause(400); .None }
+        .Err(e) => { say("The screen can't be watched: $e"); .None }
+    }
+}
+
+priv fn is_up(t: Target) -> bool needs { mac.Mac, std.Unsafe } { if mac.one_window(t.window) is .Some(w) { w.on_screen && w.alpha > 0.01 } else { false } }
+
+/// Opens the panel once, closes it again, and gives the times in nanoseconds. Nothing is switched.
+fn open_once(t: Target, turn: u64) -> Sample needs { mac.Mac, std.Unsafe } {
+    let out = Sample { listed: .None, shown: .None, settled: true }
+    // Not always at the same point between two pictures of the screen.
+    let _ = mac.Mac.sleep_us((60_000 + turn * 7_919 % 17_000).to_u32())
+    let first: u64 = if t.eyes is .Some(e) { e.came() } else { 0 }
+    hold(t)
+    let _ = mac.Mac.sleep_us(4000)
+    let begun = mac.now()
+    tap_key(t, TAB, begun)
+    while mac.now() < begun + 1_000_000_000 {
+        if is_up(t) { out.listed = .Some(mac.now() - begun); break }
+        let _ = mac.Mac.sleep_us(300)
+    }
+    if t.eyes is .Some(e) && first > 0 {
+        // The last picture before the key shows the screen without the panel.
+        let empty = first - 1
+        let seen: Option<u64> = .None
+        while mac.now() < begun + 1_000_000_000 && seen is .None {
+            for n in first..e.came() {
+                if seen is .None && e.time(n) > begun && e.differ(empty, n) >= 15 { seen = .Some(n); out.shown = .Some(e.time(n) - begun) }
+            }
+            if seen is .None { pause(1) }
+        }
+        pause(45)
+        if seen is .Some(n) { out.settled = e.differ(n, e.came() - 1) < 5 }
+    } else { pause(45) }
+    tap_key(t, ESCAPE, 0)
+    let_go(t)
+    for _ in 0..200 { if !is_up(t) { break }; pause(1) }
+    out
+}
+
+/// Middle and worst of some times.
+fn sum_up(name: str, times: Vec<u64>, wanted: u64) -> str {
+    if times.is_empty() { return "$name: not measured" }
+    let sorted = times.clone()
+    sorted.sort()
+    let missing = if times.len() < wanted { ", ${wanted - times.len()} of $wanted never came" } else { "" }
+    "$name: middle ${ms(sorted[sorted.len() / 2])} ms, 95 of 100 within ${ms(sorted[sorted.len() * 95 / 100])} ms, worst ${ms(sorted[sorted.len() - 1])} ms$missing"
+}
+
+/// Nanoseconds as milliseconds with two decimals.
+fn ms(ns: u64) -> str {
+    let hundredths = (ns + 5_000) / 10_000
+    let rest = hundredths % 100
+    "${hundredths / 100}.${if rest < 10 { "0" } else { "" }}$rest"
+}
+
+/// `count` openings. Gives the lines for the report, and how many first pictures were not complete yet.
+fn openings(t: Target, count: u64) -> (Vec<u64>, Vec<u64>, u64) needs { mac.Mac, std.Unsafe } {
+    let listed: Vec<u64> = []
+    let shown: Vec<u64> = []
+    let unsettled: u64 = 0
+    // Each miss costs a second. After five in a row, the panel is on another display or doesn't come at all, and
+    // the rest of the test needs the time.
+    let now = t
+    let blind: u64 = 0
+    let gone: u64 = 0
+    for i in 0..count {
+        let pool = mac.Mac.pool_push()
+        let s = open_once(now, i)
+        blind = if now.eyes is .None || s.shown is .Some(_) { 0 } else { blind + 1 }
+        if blind == 5 { now.eyes = .None }
+        gone = if s.listed is .Some(_) { 0 } else { gone + 1 }
+        if gone == 5 { mac.Mac.pool_pop(pool); break }
+        if s.listed is .Some(v) { listed.push(v) }
+        if s.shown is .Some(v) { shown.push(v) }
+        if !s.settled { unsettled += 1 }
+        mac.Mac.pool_pop(pool)
+    }
+    (listed, shown, unsettled)
+}
+
+fn done_with_target(t: Target) needs { mac.Mac, std.Unsafe } { if t.eyes is .Some(e) { mac.close_eyes(e) } }

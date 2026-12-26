@@ -1,0 +1,46 @@
+/// Pictures of windows through ScreenCaptureKit. Never on the main thread: macOS takes its time.
+namespace mac
+
+const SECOND: u64 = 1_000_000_000
+const BGRA: u32 = 0x4247_5241
+
+/// What can be captured, to be released.
+pub fn what_to_capture() -> Option<Obj> needs { Mac, std.Unsafe } {
+    match answer_to(3 * SECOND, { block => Mac.content(Mac.content_class(), true, false, block) }) {
+        .Ok(a) => if a.0.raw == 0 { .None } else { .Some(a.0) }
+        .Err(_) => .None
+    }
+}
+
+pub fn new_config(w: u64, h: u64) -> Obj needs { Mac } {
+    let config = Mac.new(Mac.config_class())
+    Mac.set_width(config, w)
+    Mac.set_height(config, h)
+    Mac.set_shows_cursor(config, false)
+    Mac.set_pixel_format(config, BGRA)
+    config
+}
+
+/// One window by itself, no larger than `most_w` by `most_h` pixels, to be released.
+pub fn picture_of(content: Obj, id: u32, most_w: f64, most_h: f64) -> Option<Obj> needs { Mac, std.Unsafe } {
+    let list = Mac.windows(content)
+    for i in 0..Mac.count(list) {
+        let one = Mac.at(list, i)
+        if Mac.window_id(one) != id { continue }
+        let frame = Mac.frame(one)
+        if frame.w < 1.0 || frame.h < 1.0 { return .None }
+        let k = std.num.min(most_w / frame.w, most_h / frame.h)
+        let filter = Mac.init_window_filter(Mac.alloc(Mac.filter_class()), one)
+        let config = new_config(std.num.max((frame.w * k).to_u64(), 2u64), std.num.max((frame.h * k).to_u64(), 2u64))
+        Mac.set_no_shadow(config, true)
+        let got = answer_to(SECOND) { block => Mac.shoot(Mac.shot_class(), filter, config, block) }
+        // macOS keeps both itself for as long as it needs them.
+        Mac.release(filter)
+        Mac.release(config)
+        return match got {
+            .Ok(a) => if a.0.raw == 0 { .None } else { .Some(a.0) }
+            .Err(_) => .None
+        }
+    }
+    .None
+}

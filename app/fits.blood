@@ -1,0 +1,45 @@
+/// Holds every message that Aorta sends against the real classes of this Mac: `--fits RESULTS`. Is the class there, does
+/// it know the message, and does it take and return what we think? The list is messages.txt inside the app, written by
+/// tools/messages.py. This needs no developer tools. It sends nothing but `alloc`, and needs no permission.
+/// How C functions are called can't be seen this way: macOS keeps only their names.
+namespace aorta
+
+fn fits(path: str) -> u8 needs { mac.Mac, std.Unsafe } {
+    let _ = mac.Mac.alarm(60)
+    let r = Report { file: new_file(path) }
+    // The classes of ScreenCaptureKit and the others are there, because the program is linked with them.
+    let own = mac.Mac.resource(mac.Mac.bundle(mac.Mac.bundle_class()), mac.ns("messages"), .Some(mac.ns("txt")))
+    let all: u64 = 0
+    let bad: u64 = 0
+    if own is .Some(file) {
+        for line in mac.long_text_of(mac.or_nil(mac.Mac.text_in_file(mac.Mac.string_class(), file, 4, 0))).lines() {
+            let p = line.split(" ")
+            if p.len() != 4 { continue }
+            all += 1
+            let real = shape_there(p[0] == "+", p[1], p[2])
+            if !core.shapes_fit(real, p[3]) { bad += 1; write(r, "FAIL  ${p[0]}${p[1]} ${p[2]} is ${if real.is_empty() { "not there" } else { real }}, the app has ${p[3]}") }
+        }
+    }
+    write(r, "${if bad == 0 && all > 0 { "PASS " } else { "FAIL " }} $all messages held against this Mac's own classes, $bad wrong")
+    write(r, "NOT CHECKED  How our C functions are called. Each one is there, or macOS would not have started this program.")
+    if bad == 0 && all > 0 { 0 } else { 1 }
+}
+
+/// The result and the values of a message, one letter for each. Nothing if there is no such class or message.
+priv fn shape_there(of_class: bool, class: str, message: str) -> str needs { mac.Mac, std.Unsafe } {
+    let .Some(cls) = mac.Mac.class_by_name(mac.ns(class)) else { return "" }
+    let sel = mac.Mac.sel_by_name(mac.ns(message))
+    let found = if of_class { mac.Mac.class_answer(cls, sel) } else { mac.Mac.object_answer(cls, sel) }
+    // Some classes, like NSString and NSTask, hand out an object of another class that does the work.
+    if found == 0 && !of_class { found = mac.Mac.object_answer(mac.Mac.class_of(mac.Mac.alloc(cls)), sel) }
+    if found == 0 { return "" }
+    let out = letter(mac.Mac.kind_of_result(found))
+    // The first two are the object itself and the name of the message.
+    for i in 2..mac.Mac.count_of_values(found) { out = "$out${letter(mac.Mac.kind_of_value(found, i))}" }
+    out
+}
+priv fn letter(at: u64) -> str needs { mac.Mac, std.Unsafe } {
+    let out = core.shape_of(mac.text_at(at, 400))
+    mac.Mac.free(at)
+    out
+}

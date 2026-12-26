@@ -1,0 +1,176 @@
+/// The connection to Spotify, on a thread of its own. It asks only when the panel opens or a button was used, never
+/// in between. The Client ID is that of the user's own app at Spotify, and no secret.
+namespace aorta
+
+priv const ACCOUNTS: str = "https://accounts.spotify.com"
+priv const PLAYING: str = "https://api.spotify.com/v1/me/player"
+/// The cover in the strip is 32 points wide.
+priv const COVER: u64 = 128
+
+/// `key` works for an hour. The one in the Keychain gets new ones.
+struct Link { client: str, key: str, until: u64, cover: str, image: mac.Obj }
+
+@c_fn("aorta_spotify")
+pub fn spotify_run(w: u64) -> u64 {
+    provide { std.Unsafe } { provide { mac.Mac } {
+        mac.be_quiet()
+        let main = mac.peek(w, W_MAIN)
+        let own = mac.peek(w, W_OWN)
+        let l = Link { client: "", key: "", until: 0, cover: "", image: mac.NIL }
+        while true {
+            mac.wait_for(own, 3_600_000_000_000)
+            let look = false
+            while mac.take(own) is .Some(n) { mac.pooled() {
+                if n.kind == SIGN_IN || n.kind == SIGNED { l.client = mac.long_text_of(mac.obj(n.b)); mac.Mac.release(mac.obj(n.b)); look = true }
+                if n.kind == SIGN_IN {
+                    let fault = sign_in(mut l)
+                    let _ = mac.post(main, mac.Note { kind: SPOTIFY_IS, a: if fault.is_empty() { 1 } else { 0 }, b: kept(mac.ns(fault)), ..mac.EMPTY })
+                    look = fault.is_empty()
+                }
+                if n.kind == SIGN_OUT { mac.drop_secret(); l.key = ""; l.until = 0; l.client = ""; look = false }
+                if n.kind == SPOTIFY_DO {
+                    let what = [("POST", "/previous"), ("PUT", if n.b != 0 { "/pause" } else { "/play" }), ("POST", "/next")][n.a % 3].clone()
+                    let ok = false
+                    if ask_spotify(mut l, what.0, "$PLAYING${what.1}") is .Some(r) { ok = r.0 < 300; mac.Mac.release(r.1) }
+                    if !ok && n.a == 1 && n.b == 0 { ok = play_here(mut l) }
+                    // Without Premium or a player that is on, the keys of the keyboard may still reach one on this Mac.
+                    if !ok { mac.press_media(if n.a == 0 { 18 } else if n.a == 1 { 16 } else { 17 }) }
+                    // Spotify needs a moment until it says the new song.
+                    let _ = mac.Mac.sleep_us(350_000)
+                    look = true
+                }
+                if n.kind == SPOTIFY_LOOK { look = true }
+            } }
+            if look && !l.client.is_empty() { mac.pooled() { tell_song(mut l, main) } }
+        }
+    } }
+    0
+}
+
+/// Opens Spotify's page and waits for the answer. "" if it worked, or what went wrong.
+priv fn sign_in(mut l: Link) -> str needs { mac.Mac, std.Unsafe } {
+    let proof = mac.random_text()
+    let state = mac.random_text()
+    let hash = mac.sha256(proof)
+    mac.browse("$ACCOUNTS/authorize?${core.form([("client_id", l.client.clone()), ("response_type", "code"), ("redirect_uri", core.sign_in_back()), ("scope", core.SCOPES), ("state", state.clone()), ("code_challenge_method", "S256"), ("code_challenge", core.base64url(hash))])}")
+    let code = ""
+    let came = mac.wait_for_visit(core.SIGN_IN_PORT, 180, "You can close this page and go back to Aorta.") { line => if core.code_in(line, state) is .Some(c) { code = c; true } else { false } }
+    if !came { return "Spotify did not answer. Try again." }
+    if code.is_empty() { return "You did not allow it at Spotify." }
+    if renew(mut l, [("grant_type", "authorization_code"), ("code", code), ("redirect_uri", core.sign_in_back()), ("client_id", l.client.clone()), ("code_verifier", proof)]) { "" } else { "Spotify refused the sign-in." }
+}
+
+/// Gets a key for the next hour. False if Spotify says no.
+priv fn renew(mut l: Link, parts: Vec<(str, str)>) -> bool needs { mac.Mac, std.Unsafe } {
+    let .Some(r) = mac.fetch("POST", "$ACCOUNTS/api/token", "", core.form(parts)) else { return false }
+    let o = mac.json_of(r.1)
+    l.key = if r.0 == 200 { mac.text_in(o, "access_token") } else { "" }
+    // A little early, so that it never ends on the way.
+    l.until = mac.now() + std.num.max(mac.count_in(o, "expires_in") - 60, 0).to_u64() * 1_000_000_000
+    let next = mac.text_in(o, "refresh_token")
+    if !l.key.is_empty() && !next.is_empty() { let _ = mac.keep_secret(next) }
+    mac.Mac.release(r.1)
+    !l.key.is_empty()
+}
+
+/// A request with a key that is good. None if there is none, or no connection.
+priv fn ask_spotify(mut l: Link, method: str, address: str) -> Option<(u64, mac.Obj)> needs { mac.Mac, std.Unsafe } {
+    for turn in 0..2 {
+        if l.key.is_empty() || mac.now() >= l.until {
+            let old = mac.secret()
+            if old.is_empty() || !renew(mut l, [("grant_type", "refresh_token"), ("refresh_token", old), ("client_id", l.client.clone())]) { return .None }
+        }
+        let .Some(r) = mac.fetch(method, address, l.key, "") else { return .None }
+        if r.0 != 401 || turn == 1 { return .Some(r) }
+        // The key is no good any more, though its time isn't over.
+        mac.Mac.release(r.1)
+        l.key = ""
+    }
+    .None
+}
+
+/// Opens a Spotify app in the back, if one is here that does not run yet.
+fn open_spotify() -> bool needs { mac.Mac } {
+    let all: [str] = ["com.spotify.client", "rocks.spotifast.Spotifast"]
+    for one in all { if mac.runs(one) { return false } }
+    for one in all { if mac.start(one) { return true } }
+    false
+}
+
+/// Spotify plays on no device now. So it starts on this Mac, with what was heard last. True also if an app was only opened.
+priv fn play_here(mut l: Link) -> bool needs { mac.Mac, std.Unsafe } {
+    let opened = open_spotify()
+    // An app that was just opened takes some seconds until Spotify knows it.
+    let turns: u64 = if opened { 20 } else { 1 }
+    for _ in 0..turns {
+        if opened { let _ = mac.Mac.sleep_us(500_000) }
+        let .Some(r) = ask_spotify(mut l, "GET", "$PLAYING/devices") else { return opened }
+        let id = ""
+        // shortcut: the first computer, which can be another one if two have Spotify open. Compare names if that happens.
+        if r.0 == 200 { for one in mac.list_in(mac.json_of(r.1), "devices") { if id.is_empty() && mac.text_in(one, "type") == "Computer" { id = mac.text_in(one, "id") } } }
+        mac.Mac.release(r.1)
+        if id.is_empty() { continue }
+        let .Some(p) = ask_spotify(mut l, "PUT", "$PLAYING/play?device_id=${core.escaped(id)}") else { return opened }
+        mac.Mac.release(p.1)
+        return p.0 < 300 || opened
+    }
+    opened
+}
+
+/// Asks what plays, and tells the main thread. If nothing does, the last song stays.
+priv fn tell_song(mut l: Link, main: u64) needs { mac.Mac, std.Unsafe } {
+    let .Some(r) = ask_spotify(mut l, "GET", "$PLAYING/currently-playing?additional_types=episode") else { return }
+    let o = if r.0 == 200 { mac.json_of(r.1) } else { mac.NIL }
+    let item = mac.part_of(o, "item")
+    let title = mac.text_in(item, "name")
+    if title.is_empty() {
+        let _ = mac.post(main, mac.Note { kind: PLAYER, a: 3, ..mac.EMPTY })
+        mac.Mac.release(r.1)
+        return
+    }
+    let names: Vec<str> = []
+    for one in mac.list_in(item, "artists") { names.push(mac.text_in(one, "name")) }
+    if names.is_empty() { names.push(mac.text_in(mac.part_of(item, "show"), "name")) }
+    // Widest first. The last one that is still wide enough is the smallest to fetch.
+    let from = ""
+    let covers = mac.list_in(mac.part_of(item, "album"), "images")
+    if covers.is_empty() { covers = mac.list_in(item, "images") }
+    for one in covers { if from.is_empty() || mac.count_in(one, "width") >= COVER.to_i64() { from = mac.text_in(one, "url") } }
+    if from != l.cover && from.starts_with("https://") {
+        if !l.image.is_nil() { mac.Mac.release(l.image); l.image = mac.NIL }
+        l.cover = ""
+        // The key is not for this server.
+        if mac.fetch("GET", from, "", "") is .Some(c) { if c.0 == 200 { l.image = mac.picture_in(c.1, COVER); l.cover = from.clone() }; mac.Mac.release(c.1) }
+    }
+    let _ = mac.post(main, mac.Note { kind: PLAYER, a: if mac.count_in(o, "is_playing") != 0 { 1 } else { 0 }, b: kept(mac.ns(title)), c: kept(mac.ns(std.text.join(names, ", "))), d: kept(mac.ns("com.spotify.client")), e: kept(l.image), f: 1, g: song_time(std.num.max(mac.count_in(item, "duration_ms"), 0).to_f64(), .Some(std.num.max(mac.count_in(o, "progress_ms"), 0).to_f64())), ..mac.EMPTY })
+    mac.Mac.release(r.1)
+}
+
+// On the main thread.
+
+fn spotify_says(a: App) -> str { if !a.spotify_says.is_empty() { a.spotify_says.clone() } else if a.settings.is("connected", "yes") { "Connected. Asked only when the panel opens." } else { "Shows the cover, and controls every device." } }
+
+priv fn tell_spotify(mut a: App, kind: u64, client: str) needs { mac.Mac, Own, std.Unsafe } {
+    if a.spotify == 0 { a.spotify = start_worker(Own.spotify_thread().raw(), a.mail) }
+    let _ = mac.post(a.spotify, note(kind, 0, kept(mac.ns(client))))
+}
+
+/// The user signed in some other day.
+fn go_on_with_spotify(mut a: App) needs { mac.Mac, Own, std.Unsafe } { if a.settings.is("connected", "yes") { let id = a.settings.of("spotify"); tell_spotify(mut a, SIGNED, id) } }
+
+/// The button: signs in, or out.
+fn use_spotify(mut a: App) needs { mac.Mac, Own, std.Unsafe } {
+    if a.settings.is("connected", "yes") {
+        a.spotify_says = ""
+        a.player = drop_player(a.player)
+        change_setting(mut a, "connected", "no")
+        if a.spotify != 0 { let _ = mac.post(a.spotify, note(SIGN_OUT, 0, 0)) }
+        return
+    }
+    let id = a.settings.of("spotify")
+    if id.is_empty() { a.spotify_says = "No Client ID yet. Run: aorta spotify"; return }
+    a.spotify_says = "Waiting for you in the browser…"
+    tell_spotify(mut a, SIGN_IN, id)
+}
+
+fn drop_player(p: Option<Player>) -> Option<Player> needs { mac.Mac } { if p is .Some(old) { if old.cover != 0 { mac.Mac.release(mac.obj(old.cover)) } }; .None }

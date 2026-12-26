@@ -1,0 +1,67 @@
+/// Waiting for an answer that macOS gives on another thread. It wants an Objective-C block for that: a
+/// function and its data in one piece of memory, in a layout that Apple's compiler documents. Block_copy
+/// makes it, so it is counted like any object: we and macOS each let go of it, and the last one frees it.
+namespace mac
+
+// Words of the block: its class, flags, function, description; then ours: semaphore, answer, error, time, lock,
+// and whether we have left. Behind them lies the description.
+const BLOCK: u64 = 10
+const LOCK: u64 = 8
+const LEFT: u64 = 9
+
+/// Asks through `start`, which gets the block, and waits at most `ns`. The answer has to be released.
+pub fn answer_to(ns: u64, start: u64 -> ()) -> Result<(Obj, u64), str> needs { Mac, std.Unsafe } { asked(ns, Mac.on_answer().raw(), lasting(c"v24@?0@8@16"), start) }
+/// The same for calls that answer with an error or nothing.
+pub fn done_with(ns: u64, start: u64 -> ()) -> Result<(Obj, u64), str> needs { Mac, std.Unsafe } { asked(ns, Mac.on_done().raw(), lasting(c"v16@?0@8"), start) }
+
+/// The address of a text that never goes away. macOS keeps every name of a message for good.
+fn lasting(text: std.ffi.CStr) -> u64 needs { Mac } { Mac.sel_name(Mac.sel(text)) }
+
+fn asked(ns: u64, call: u64, kinds: u64, start: u64 -> ()) -> Result<(Obj, u64), str> needs { Mac, std.Unsafe } {
+    let bell = Mac.semaphore(0)
+    let plan = Mac.calloc(BLOCK + 3, 8)
+    poke(plan, 0, Mac.stack_block().raw())
+    // With a signature.
+    poke(plan, 1, 1 << 30)
+    poke(plan, 2, call)
+    poke(plan, 3, plan + BLOCK * 8)
+    poke(plan, 4, bell.raw)
+    poke(plan, BLOCK + 1, (BLOCK + 3) * 8)
+    poke(plan, BLOCK + 2, kinds)
+    let b = Mac.copy_block(plan)
+    // The copy has its own description, so the plan can go.
+    poke(b, 3, b + BLOCK * 8)
+    Mac.free(plan)
+    start(b)
+    let _ = Mac.wait(bell, Mac.after(0, ns.to_i64()))
+    // An answer rings with the lock held. So behind the lock it is either whole, or will find that nobody waits.
+    Mac.lock(b + LOCK * 8)
+    let value = Obj { raw: peek(b, 5) }
+    let error = peek(b, 6)
+    let at = peek(b, 7)
+    poke(b, LEFT, 1)
+    Mac.unlock(b + LOCK * 8)
+    Mac.drop_semaphore(bell)
+    Mac.drop_block(b)
+    if at == 0 { return .Err("no answer in time") }
+    if error != 0 { Mac.release(Obj { raw: error }) }
+    if value.raw == 0 && error != 0 { return .Err("macOS refused") }
+    .Ok((value, at))
+}
+
+@c_fn("aorta_mac_answer")
+pub fn answered(block: u64, value: Option<Obj>, error: Option<Obj>) { provide { std.Unsafe } { provide { Mac } { keep(block, or_nil(value), or_nil(error)) } } }
+@c_fn("aorta_mac_done")
+pub fn ended(block: u64, error: Option<Obj>) { provide { std.Unsafe } { provide { Mac } { keep(block, NIL, or_nil(error)) } } }
+
+fn keep(block: u64, value: Obj, error: Obj) needs { Mac, std.Unsafe } {
+    Mac.lock(block + LOCK * 8)
+    // Too late: nobody would release the answer, and the semaphore is gone.
+    if peek(block, LEFT) == 0 {
+        if value.raw != 0 { poke(block, 5, Mac.retain(value).raw) }
+        if error.raw != 0 { poke(block, 6, Mac.retain(error).raw) }
+        poke(block, 7, now())
+        let _ = Mac.signal(Obj { raw: peek(block, 4) })
+    }
+    Mac.unlock(block + LOCK * 8)
+}

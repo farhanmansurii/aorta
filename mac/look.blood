@@ -1,0 +1,193 @@
+/// Panels, layers and small pictures.
+namespace mac
+
+/// 0xRRGGBB and how much it covers.
+pub fn color(c: u32, a: f64) -> Obj needs { Mac } {
+    Mac.rgba(((c >> 16) & 255).to_f64() / 255.0, ((c >> 8) & 255).to_f64() / 255.0, (c & 255).to_f64() / 255.0, a)
+}
+
+/// Free room between the edge of a panel and its glass. macOS draws the shadow of the glass there.
+pub const ROOM: f64 = 40.0
+
+/// The window for a panel that is seen at `f`.
+pub fn with_room(f: Rect) -> Rect { Rect { x: f.x - ROOM, y: f.y - ROOM, w: f.w + 2.0 * ROOM, h: f.h + 2.0 * ROOM } }
+
+/// macOS gives glass its bright, bent edge only in an active window, and our panel never takes the focus. So it says that
+/// it looks active. The name is private: if macOS drops it, the glass only looks flatter.
+priv fn panel_kind() -> Obj needs { Mac } {
+    if Mac.class_named(c"AortaPanel") is .Some(cls) { return cls }
+    let cls = or_nil(Mac.class_pair(Mac.panel_class(), c"AortaPanel", 0))
+    let _ = Mac.class_method(cls, Mac.sel(c"_hasActiveAppearance"), Mac.on_active().raw(), c"B@:")
+    Mac.class_ready(cls)
+    cls
+}
+@c_fn("aorta_mac_active")
+pub fn looks_active(_this: Obj, _cmd: Obj) -> bool { true }
+
+pub fn new_layer(parent: Obj) -> Obj needs { Mac } {
+    let l = Mac.new(Mac.layer_class())
+    Mac.add_layer(parent, l)
+    Mac.release(l)
+    l
+}
+
+/// A panel without a frame that never takes the focus, on every Space and over full-screen apps, and a layer that
+/// counts from its upper left corner. From clottr, with changes.
+pub fn new_panel(frame: Rect, level: i64) -> (Obj, Obj) needs { Mac } {
+    let panel = Mac.init_window(Mac.alloc(panel_kind()), frame, 128, 2, false)
+    Mac.set_level(panel, level)
+    Mac.set_opaque(panel, false)
+    Mac.set_has_shadow(panel, false)
+    Mac.set_released(panel, false)
+    Mac.set_window_color(panel, Mac.clear(Mac.color_class()))
+    Mac.set_behavior(panel, 1 | 16 | 64 | 256)
+    Mac.set_animation(panel, 2)
+    let view = Mac.content_view(panel)
+    Mac.set_wants_layer(view, true)
+    let root = new_layer(Mac.layer(view))
+    Mac.set_flipped(root, true)
+    let area = Mac.init_tracking(Mac.alloc(Mac.tracking_class()), Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, 0x1 | 0x2 | 0x80 | 0x200, view, 0)
+    Mac.add_tracking(view, area)
+    Mac.release(area)
+    Mac.set_moves(panel, true)
+    (panel, root)
+}
+
+/// Whether this macOS has glass (from 26 on).
+pub fn has_glass() -> bool needs { Mac } { Mac.class_by_name(ns("NSGlassEffectView")) is .Some(_) }
+
+/// Puts macOS's own glass or its blur into the view `below`, and `root` on it. Gives the view, whose frame the caller sets, and what has the round
+/// corners. `how` is "glass" for that of macOS's own switcher, "frosted" for the kind that Apple offers to apps, "clear" or
+/// "blur". The first two follow the user's slider for Liquid Glass. Before macOS 26 there is no glass, so then it is the blur.
+pub fn add_glass(below: Obj, root: Obj, how: str) -> (Obj, Obj) needs { Mac } {
+    let glass = if how == "blur" { NIL } else { or_nil(Mac.class_by_name(ns("NSGlassEffectView"))) }
+    let whole = Mac.bounds(below)
+    let back = Mac.init_view(Mac.alloc(if glass.raw == 0 { Mac.blur_class() } else { glass }), whole)
+    let front = Mac.init_view(Mac.alloc(Mac.view_class()), whole)
+    Mac.set_stretch(front, 2 | 16)
+    Mac.set_wants_layer(front, true)
+    // A layer that moves to another one leaves the first.
+    Mac.add_layer(Mac.layer(front), root)
+    if glass.raw != 0 {
+        // Set by name, because macOS 15 does not know this class.
+        if how == "clear" { Mac.set_value(back, Mac.number(Mac.number_class(), 1), ns("style")) }
+        // The switcher's kind has no public name. Compared with a photo of the switcher over the same picture, its colors are
+        // the same to the last bit. If macOS drops it, the frosted glass stays.
+        if how == "glass" && Mac.object_answer(glass, Mac.sel(c"set_variant:")) != 0 { Mac.set_value(back, Mac.number(Mac.number_class(), 3), ns("_variant")) }
+        Mac.set_content(back, front)
+    } else {
+        // The material of macOS's own floating panels, and always as if in front.
+        Mac.set_material(back, 13)
+        Mac.set_state(back, 1)
+        Mac.set_wants_layer(back, true)
+        Mac.set_clips(Mac.layer(back), true)
+        Mac.add_view(back, front)
+    }
+    Mac.add_view(below, back)
+    Mac.release(front)
+    Mac.release(back)
+    (back, if glass.raw != 0 { back } else { Mac.layer(back) })
+}
+
+/// Corners as Apple draws them: the curve begins softly.
+pub fn soften(l: Obj) needs { Mac } { Mac.set_value(l, ns("continuous"), ns("cornerCurve")) }
+/// Adds the light of a layer to what is under it, as the mark in macOS's switcher does.
+pub fn add_light(l: Obj) needs { Mac } { Mac.set_value(l, ns("plusL"), ns("compositingFilter")) }
+
+/// Everything in the panel looks as on a dark or a light Mac, whatever the Mac itself looks like.
+pub fn set_dark(panel: Obj, dark: bool) needs { Mac } { Mac.set_appearance(panel, Mac.appearance(Mac.appearance_class(), ns(if dark { "NSAppearanceNameDarkAqua" } else { "NSAppearanceNameAqua" }))) }
+
+pub fn rich(c: u32, a: f64) -> Obj needs { Mac } {
+    Mac.rich_color(Mac.color_class(), ((c >> 16) & 255).to_f64() / 255.0, ((c >> 8) & 255).to_f64() / 255.0, (c & 255).to_f64() / 255.0, a)
+}
+
+/// One of macOS's own symbols in one color, as large as it is meant to be at this size of letters, and never squeezed into a
+/// square: the picture, to be released, and its size in points.
+pub fn symbol_of(name: str, size: f64, weight: f64, scale: f64, ink: Obj) -> (Obj, Point) needs { Mac, std.Unsafe } {
+    let nothing = (NIL, Point { x: 0.0, y: 0.0 })
+    let .Some(plain) = Mac.symbol(Mac.image_class(), ns(name), ns(name)) else { return nothing }
+    let whole = or_nil(Mac.symbol_as(plain, Mac.symbol_how(Mac.symbol_how_class(), size, weight)))
+    if whole.raw == 0 { return nothing }
+    let s = Mac.image_size(whole)
+    let near = Rect { x: 0.0, y: 0.0, w: (s.x * scale).ceil(), h: (s.y * scale).ceil() }
+    let image = or_nil(Mac.cg_image(whole, mut near, 0, 0))
+    if image.raw == 0 { return nothing }
+    let all = Rect { x: 0.0, y: 0.0, w: (s.x * scale).ceil(), h: (s.y * scale).ceil() }
+    let out = drawn(all.w.to_u64(), all.h.to_u64()) { c =>
+        Mac.draw_image(c, all, image)
+        // Colors only what is there already.
+        Mac.blend(c, 18)
+        Mac.fill_color(c, ink)
+        Mac.fill(c, all)
+    }
+    (out, Point { x: all.w / scale, y: all.h / scale })
+}
+
+/// How wide a text is in a font.
+pub fn width_of(text: str, font: Obj) -> f64 needs { Mac, std.Unsafe } {
+    let how = Mac.autorelease(Mac.new(Mac.dictionary_class()))
+    Mac.put(how, font, Mac.key_font().read())
+    let line = line_of(text, how)
+    let w = Mac.line_width(line, 0, 0, 0)
+    Mac.release(line)
+    w
+}
+
+/// Draws into memory and gives the picture, which has to be released. Counts from the lower left corner.
+pub fn drawn(w: u64, h: u64, draw: Obj -> ()) -> Obj needs { Mac, std.Unsafe } {
+    let space = Mac.color_space(Mac.srgb_name().read())
+    let c = or_nil(Mac.bitmap(0, w, h, 8, 0, space, 8194))
+    Mac.release(space)
+    if c.raw == 0 { return NIL }
+    draw(c)
+    let image = or_nil(Mac.image_from(c))
+    Mac.release(c)
+    image
+}
+
+/// A font by its family, or macOS's own for "" and its even one for "mono". `weight` is 0 for regular and 0.4 for bold.
+/// A family that is gone gives macOS's own.
+pub fn font_of(family: str, size: f64, weight: f64) -> Obj needs { Mac } {
+    let cls = Mac.font_class()
+    if family == "mono" { return Mac.even_font(cls, size, weight) }
+    if !family.is_empty() { if Mac.family_font(Mac.fonts(Mac.fonts_class()), ns(family), 0, if weight >= 0.4 { 9 } else if weight >= 0.3 { 8 } else if weight > 0.0 { 6 } else { 5 }, size) is .Some(f) { return f } }
+    Mac.font(cls, size, weight)
+}
+
+/// One line of text, with `middle` in the middle of `width`, cut off with "…" if it is longer.
+pub fn write_line(on: Obj, text: str, font: Obj, ink: Obj, x: f64, y: f64, width: f64, middle: bool) needs { Mac, std.Unsafe } {
+    let how = Mac.autorelease(Mac.new(Mac.dictionary_class()))
+    Mac.put(how, font, Mac.key_font().read())
+    Mac.put(how, ink, Mac.key_ink().read())
+    let line = line_of(text, how)
+    let end = line_of("…", how)
+    let cut = or_nil(Mac.cut_line(line, width, 1, end))
+    if cut.raw != 0 {
+        Mac.text_at(on, if middle { x + std.num.max((width - Mac.line_width(cut, 0, 0, 0)) / 2.0, 0.0) } else { x }, y)
+        Mac.draw_line(cut, on)
+        Mac.release(cut)
+    }
+    Mac.release(end)
+    Mac.release(line)
+}
+
+priv fn line_of(text: str, how: Obj) -> Obj needs { Mac } {
+    let rich = Mac.rich_text(0, ns(text), how)
+    let line = Mac.text_line(rich)
+    Mac.release(rich)
+    line
+}
+
+/// The icon of a running app, `size` pixels wide, to be released. Works on any thread.
+pub fn icon_of(app: Obj, size: u64) -> Obj needs { Mac, std.Unsafe } {
+    let s = size.to_f64()
+    let icon = or_nil(Mac.icon(app))
+    if icon.raw == 0 { return NIL }
+    let near = Rect { x: 0.0, y: 0.0, w: s, h: s }
+    let image = or_nil(Mac.cg_image(icon, mut near, 0, 0))
+    if image.raw == 0 { return NIL }
+    drawn(size, size) { c => Mac.draw_image(c, Rect { x: 0.0, y: 0.0, w: s, h: s }, image) }
+}
+
+/// Whether the user chose the dark look.
+pub fn is_dark() -> bool needs { Mac, std.Unsafe } { text_of(or_nil(Mac.saved_text(Mac.defaults(Mac.defaults_class()), ns("AppleInterfaceStyle")))) == "Dark" }

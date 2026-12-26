@@ -1,0 +1,158 @@
+/// The windows of all apps: from the window server, which always answers, and from the apps, which may not.
+namespace mac
+
+/// One window as the window server knows it. The title is empty without Screen Recording.
+pub struct Shown { id: u32, pid: i32, layer: i64, alpha: f64, frame: Rect, on_screen: bool, title: str }
+
+pub const ON_SCREEN: u32 = 1
+pub const ALL_SPACES: u32 = 0
+const NO_DESKTOP: u32 = 16
+
+/// macOS leaves out what is zero or not known.
+pub fn whole_in(o: Option<Obj>) -> i64 needs { Mac } { if o is .Some(n) { Mac.whole(n) } else { 0 } }
+priv fn real_in(o: Option<Obj>) -> f64 needs { Mac } { if o is .Some(n) { Mac.real(n) } else { 0.0 } }
+
+priv fn shown(one: Obj) -> Shown needs { Mac, std.Unsafe } {
+    let frame = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let bounds = or_nil(Mac.get(one, ns("kCGWindowBounds")))
+    if bounds.raw != 0 { let _ = Mac.rect_from(bounds, mut frame) }
+    Shown {
+        id: whole_in(Mac.get(one, ns("kCGWindowNumber"))).to_u32()
+        pid: whole_in(Mac.get(one, ns("kCGWindowOwnerPID"))).to_i32()
+        layer: whole_in(Mac.get(one, ns("kCGWindowLayer")))
+        alpha: real_in(Mac.get(one, ns("kCGWindowAlpha")))
+        frame
+        on_screen: whole_in(Mac.get(one, ns("kCGWindowIsOnscreen"))) != 0
+        title: text_of(or_nil(Mac.get(one, ns("kCGWindowName"))))
+    }
+}
+
+/// `ON_SCREEN` lists what is visible now, front to back. `ALL_SPACES` lists every window there is.
+pub fn window_server(which: u32) -> Vec<Shown> needs { Mac, std.Unsafe } {
+    let out: Vec<Shown> = []
+    let pool = Mac.pool_push()
+    let list = or_nil(Mac.window_list(which | NO_DESKTOP, 0))
+    if list.raw != 0 {
+        for i in 0..Mac.count(list) { out.push(shown(Mac.at(list, i))) }
+        Mac.release(list)
+    }
+    Mac.pool_pop(pool)
+    out
+}
+
+/// One window, quickly: the window server looks at nothing else.
+pub fn one_window(id: u32) -> Option<Shown> needs { Mac, std.Unsafe } {
+    let out: Option<Shown> = .None
+    let pool = Mac.pool_push()
+    // A list of plain numbers, not of objects: that is what this call wants.
+    let slot = Mac.calloc(1, 8)
+    poke(slot, 0, id.to_u64())
+    let ids = Mac.new_list(0, slot, 1, 0)
+    let list = or_nil(Mac.windows_named(ids))
+    if list.raw != 0 {
+        if Mac.count(list) > 0 { out = .Some(shown(Mac.at(list, 0))) }
+        Mac.release(list)
+    }
+    Mac.release(ids)
+    Mac.free(slot)
+    Mac.pool_pop(pool)
+    out
+}
+
+/// A function that Apple's headers don't name, or 0. SkyLight is the window server's own library.
+pub fn private_call(name: std.ffi.CStr) -> u64 needs { Mac } {
+    let f = Mac.find(-2i64.to_u64(), name)
+    if f != 0 { return f }
+    let library = Mac.load(c"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", 1)
+    if library == 0 { 0 } else { Mac.find(library, name) }
+}
+
+/// Whether the window belongs to a Space. Private, because macOS has no public way to tell a window on another
+/// Space from one that its app has put away. Missing, this says no, and then windows on other Spaces are not
+/// listed until their Space was visited. `call` and `to` come from `spaces()`.
+pub fn on_some_space(s: Spaces, id: u32) -> bool needs { Mac } {
+    if s.call == 0 || s.to == 0 { return false }
+    let ids = Mac.new(Mac.array_class())
+    Mac.add(ids, Mac.number(Mac.number_class(), id))
+    let list = or_nil(Mac.spaces_of(s.call, s.to, 7, ids))
+    Mac.release(ids)
+    if list.raw == 0 { return false }
+    let n = Mac.count(list)
+    Mac.release(list)
+    n > 0
+}
+@derive(Copy) pub struct Spaces { call: u64, to: i32 }
+pub fn spaces() -> Spaces needs { Mac } {
+    let connect = private_call(c"SLSMainConnectionID")
+    Spaces { call: private_call(c"SLSCopySpacesForWindows"), to: if connect == 0 { 0 } else { Mac.connection(connect) } }
+}
+
+/// What an app says about one of its windows.
+pub struct Said { id: u32, title: str, normal: bool, minimized: bool }
+
+/// The window server's number for a window that an app talks about. Private: there is no public link between the
+/// two. Missing, this is 0, and Aorta lists what the window server sees and brings only whole apps to the front.
+pub fn number_of(element: Obj) -> u32 needs { Mac } {
+    let f = private_call(c"_AXUIElementGetWindow")
+    let id: u32 = 0
+    if f == 0 || Mac.window_of(f, element, mut id) != 0 { 0 } else { id }
+}
+
+/// No app holds up an answer for longer than this. macOS would wait 6 seconds.
+pub fn set_patience(seconds: f64) needs { Mac } {
+    let all = Mac.whole_system()
+    let _ = Mac.set_patience(all, seconds.to_f32())
+    Mac.release(all)
+}
+
+/// Something an app knows, for the rest of this pool, or nil.
+pub fn asked_for(element: Obj, name: str) -> Obj needs { Mac } {
+    let out: u64 = 0
+    if Mac.read(element, ns(name), mut out) != 0 || out == 0 { return NIL }
+    Mac.autorelease(Obj { raw: out })
+}
+
+pub fn app_element(pid: i32) -> Obj needs { Mac } { Mac.autorelease(Mac.element(pid)) }
+
+/// The windows of an app on this Space, as it tells them. None if it gives no answer in time.
+pub fn ask_app(pid: i32) -> Option<Vec<Said>> needs { Mac, std.Unsafe } {
+    let app = app_element(pid)
+    let raw: u64 = 0
+    let code = Mac.read(app, ns("AXWindows"), mut raw)
+    // An app that knows no windows at all answers with "no value" or "not supported".
+    if code == -25212 || code == -25205 { return .Some([]) }
+    if code != 0 || raw == 0 { return .None }
+    let list = Mac.autorelease(Obj { raw })
+    let out: Vec<Said> = []
+    if Mac.type_of(list) != Mac.list_type() { return .Some(out) }
+    let names = Mac.autorelease(Mac.new(Mac.array_class()))
+    for name in ["AXTitle", "AXSubrole", "AXMinimized"] { Mac.add(names, ns(name)) }
+    for i in 0..Mac.count(list) {
+        let w = Mac.at(list, i)
+        let id = number_of(w)
+        if id == 0 { continue }
+        let got: u64 = 0
+        if Mac.read_many(w, names, 0, mut got) != 0 || got == 0 { return .None }
+        let values = Mac.autorelease(Obj { raw: got })
+        if Mac.count(values) < 3 { continue }
+        let kind = words_in(Mac.at(values, 1))
+        let small = Mac.at(values, 2)
+        out.push(Said {
+            id, title: words_in(Mac.at(values, 0))
+            normal: kind == "AXStandardWindow" || kind == "AXDialog"
+            minimized: Mac.type_of(small) == Mac.yes_no_type() && Mac.whole(small) != 0
+        })
+    }
+    .Some(out)
+}
+
+/// A value may also be a note that something went wrong.
+pub fn words_in(value: Obj) -> str needs { Mac, std.Unsafe } { if Mac.type_of(value) == Mac.text_type() { text_of(value) } else { "" } }
+
+/// The window that has the focus in an app, or 0.
+pub fn focused_in(pid: i32) -> u32 needs { Mac } {
+    let w = asked_for(app_element(pid), "AXFocusedWindow")
+    if w.raw == 0 || Mac.type_of(w) != Mac.element_type() { 0 } else { number_of(w) }
+}
+
+pub fn front_app() -> i32 needs { Mac } { if Mac.frontmost(Mac.workspace(Mac.workspace_class())) is .Some(app) { Mac.pid_of(app) } else { 0 } }

@@ -1,0 +1,41 @@
+/// Titles of windows of the same app often begin or end alike. The part that differs has to be readable.
+namespace core
+
+priv fn is_gap(c: u8) -> bool { c == ' ' || c == '/' }
+
+/// Title `at` of one app's titles, without what all of them share.
+pub fn apart(titles: [str], at: u64) -> str {
+    let own = titles[at].clone()
+    let alike = true
+    for t in titles { if t != own { alike = false } }
+    if titles.len() < 2 || alike { return own }
+    // How far all begin alike, back to the start of a word.
+    let head = own.len()
+    for t in titles {
+        let n: u64 = 0
+        while n < head && n < t.len() && t.byte(n) == own.byte(n) { n += 1 }
+        head = n
+    }
+    while head > 0 && !is_gap(own.byte(head - 1)) { head -= 1 }
+    let tail = own.len() - head
+    for t in titles {
+        let n: u64 = 0
+        while n < tail && n < t.len() - head && t.byte(t.len() - 1 - n) == own.byte(own.len() - 1 - n) { n += 1 }
+        tail = n
+    }
+    while tail > 0 && !is_gap(own.byte(own.len() - tail)) { tail -= 1 }
+    // Dashes and lines between the parts go as well.
+    let middle = own[head..own.len() - tail].trim()
+    for mark in ["—", "–", "-", "|", "·"] { if middle.ends_with(mark) { middle = middle[0..middle.len() - mark.len()].trim() } }
+    if middle.is_empty() { return own }
+    if head > 0 { "…$middle" } else { middle }
+}
+
+/// Title and subtitle of a row. A card shows one window, so its title comes first. Everywhere else the app does.
+pub fn Row.words(r: Row, card: bool) -> (str, str) {
+    if r.window == 0 { return (r.name.clone(), "No windows") }
+    let title = if r.title == r.name { "" } else { r.title.clone() }
+    let place = if r.place == .Minimized { "Minimized" } else if r.place == .Elsewhere { "Other Space" } else { "" }
+    let (head, rest) = if card && !title.is_empty() { (title, r.name.clone()) } else { (r.name.clone(), if card { "" } else { title }) }
+    if rest.is_empty() { (head, if place.is_empty() { "1 window" } else { place }) } else if place.is_empty() { (head, rest) } else { (head, "$place · $rest") }
+}

@@ -1,0 +1,116 @@
+/// The open panel: what is selected, and what a key or the pointer does.
+namespace core
+
+@derive(Copy, Eq) pub enum Act { Nothing, Open, Move, Go(u64), Cancel, Quit(u64), Close(u64), Minimize(u64), Hide(u64), Find, View, Music(u64) }
+
+pub struct Choice {
+    open: bool, at: u64, count: u64, cols: u64, finding: bool
+    since: u64, steps: u64
+    /// Where the pointer rested when the panel opened. It counts only after it left that place.
+    rest: Option<(f64, f64)>, moved: bool
+    /// How often in a row Cmd was found to be up.
+    up: u64
+    /// Only the music was used since the panel opened. Then letting go of Cmd goes nowhere.
+    stays: bool
+}
+
+pub fn Choice.new() -> Choice { Choice { open: false, at: 0, count: 0, cols: 1, finding: false, since: 0, steps: 0, rest: .None, moved: false, up: 0, stays: false } }
+
+/// `start` is the row that a quick tap goes to.
+pub fn Choice.take(mut c: Choice, note: Note, count: u64, cols: u64, start: u64, now: u64) -> Act {
+    match note {
+        .Nothing => .Nothing
+        .Cancel => { if !c.open { return .Nothing }; c.open = false; .Cancel }
+        .Release => { if !c.open { return .Nothing }; c.open = false; if c.at < c.count && !c.stays { .Go(c.at) } else { .Cancel } }
+        .Press { key, back } => {
+            if !c.open {
+                // Whatever comes after the panel closed is not for it, except Tab.
+                if key != .Tab { return .Nothing }
+                c = Choice.new()
+                c.open = true
+                c.count = count
+                c.cols = std.num.max(cols, 1u64)
+                c.at = if back && count > 0 { count - 1 } else { start }
+                c.since = now
+                return .Open
+            }
+            pressed(mut c, key, back)
+        }
+    }
+}
+
+priv fn pressed(mut c: Choice, key: Key, back: bool) -> Act {
+    if c.count == 0 { return .Nothing }
+    let last = c.count - 1
+    if c.finding {
+        // Letters and numbers are only text now.
+        match key { .Tab | .Up | .Down | .Left | .Right => {}, .Escape => { c.finding = false; return .Find }, _ => { return .Nothing } }
+    }
+    // Whoever has chosen a window before still goes there.
+    let music = key == .Before || key == .Play || key == .Next
+    c.stays = music && (c.steps == 0 && !c.moved || c.stays)
+    c.steps += 1
+    match key {
+        .Tab => { c.at = if back { before(c.at, last) } else { after(c.at, last) }; .Move }
+        .Back => { c.at = before(c.at, last); .Move }
+        .Left => { c.at = before(c.at, last); .Move }
+        .Right => { c.at = after(c.at, last); .Move }
+        .Up => { if c.at >= c.cols { c.at -= c.cols }; .Move }
+        .Down => { if c.at + c.cols <= last { c.at += c.cols } else if c.at / c.cols < last / c.cols { c.at = last }; .Move }
+        .Digit(n) => { if n > c.count { return .Nothing }; c.open = false; .Go(n - 1) }
+        .Quit => .Quit(c.at)
+        .Close => .Close(c.at)
+        .Minimize => .Minimize(c.at)
+        .Hide => .Hide(c.at)
+        .Find => { c.finding = true; .Find }
+        .View => .View
+        .Before => .Music(0)
+        .Play => .Music(1)
+        .Next => .Music(2)
+        .Escape | .Return | .Other => .Nothing
+    }
+}
+
+priv fn after(at: u64, last: u64) -> u64 { if at >= last { 0 } else { at + 1 } }
+priv fn before(at: u64, last: u64) -> u64 { if at == 0 { last } else { at - 1 } }
+
+/// The list changed while the panel is open. `at` is where the chosen row went.
+pub fn Choice.relisted(mut c: Choice, at: u64, count: u64, cols: u64) {
+    c.count = count
+    c.cols = std.num.max(cols, 1u64)
+    c.at = if count == 0 { 0 } else { std.num.min(at, count - 1) }
+}
+
+/// The pointer is at a place, over a row or not. A pointer that only rests there selects nothing.
+pub fn Choice.point(mut c: Choice, x: f64, y: f64, row: Option<u64>) -> Act {
+    if !c.open { return .Nothing }
+    let .Some(from) = c.rest else { c.rest = .Some((x, y)); return .Nothing }
+    let far = (x - from.0) * (x - from.0) + (y - from.1) * (y - from.1)
+    if !c.moved && far < 16.0 { return .Nothing }
+    c.moved = true
+    let .Some(at) = row else { return .Nothing }
+    if at >= c.count || at == c.at { return .Nothing }
+    c.at = at
+    c.stays = false
+    .Move
+}
+
+/// A button of the player was clicked. The pointer only came over the icons to get there.
+pub fn Choice.heard(mut c: Choice) { c.stays = true }
+
+pub fn Choice.click(mut c: Choice, row: Option<u64>) -> Act {
+    if !c.open { return .Nothing }
+    c.open = false
+    if row is .Some(at) { if at < c.count { return .Go(at) } }
+    .Cancel
+}
+
+/// When the panel has to show: after `wait`, or as soon as someone moves the selection.
+pub fn Choice.shows_at(c: Choice, wait: u64) -> u64 { if c.steps > 0 { c.since } else { c.since + wait } }
+
+/// A look at the keyboard itself, in case macOS never told that Cmd went up. Twice up means let go.
+pub fn Choice.checked(mut c: Choice, command: bool) -> bool {
+    if !c.open || command || c.finding { c.up = 0; return false }
+    c.up += 1
+    c.up >= 2
+}

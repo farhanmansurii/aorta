@@ -1,0 +1,121 @@
+/// Watches a part of the screen and notes when each new picture of it was shown. Only the speed test uses this.
+namespace mac
+
+/// Every picture is made this small. That is enough to see that a panel is there.
+pub const EYE_W: u64 = 160
+pub const EYE_H: u64 = 100
+const FRAMES: u64 = 64
+const FRAME: u64 = EYE_W * EYE_H * 4
+// Words of the memory: the lock, how many pictures came, the clock's ratio; then a time for each, then the pixels.
+const CAME: u64 = 1
+const UP: u64 = 2
+const DOWN: u64 = 3
+const TIMES: u64 = 4
+
+/// `at` is the memory that the pictures go to.
+@derive(Copy) pub struct Eyes { stream: Obj, at: u64 }
+
+/// Watches `part` of the main screen, in points from its upper left corner.
+pub fn open_eyes(part: Rect) -> Result<Eyes, str> needs { Mac, std.Unsafe } {
+    let .Some(content) = what_to_capture() else { return .Err("macOS gave no list of screens") }
+    defer Mac.release(content)
+    let screens = Mac.displays(content)
+    let screen = NIL
+    for i in 0..Mac.count(screens) { if Mac.display_id(Mac.at(screens, i)) == Mac.main_display() { screen = Mac.at(screens, i) } }
+    if screen.raw == 0 { return .Err("the main screen is not in macOS's list") }
+    let filter = Mac.init_display_filter(Mac.alloc(Mac.filter_class()), screen, Mac.autorelease(Mac.new(Mac.array_class())))
+    let config = new_config(EYE_W, EYE_H)
+    Mac.set_part(config, part)
+    // As many pictures as the screen shows.
+    Mac.set_frame_time(config, Moment { value: 1, scale: 240, flags: 1, epoch: 0 })
+    Mac.set_depth(config, 6)
+    let at = Mac.calloc((TIMES + FRAMES) * 8 + FRAMES * FRAME, 1)
+    let r = Ratio { up: 1, down: 1 }
+    let _ = Mac.ratio(mut r)
+    poke(at, UP, r.up.to_u64())
+    poke(at, DOWN, r.down.to_u64())
+    let stream = or_nil(Mac.init_stream(Mac.alloc(Mac.stream_class()), filter, config, 0))
+    if stream.raw == 0 { return .Err("macOS made no stream") }
+    if !Mac.add_output(stream, watcher(at), 0, Mac.new_queue(c"aorta.eyes", 0), 0) { return .Err("macOS took no receiver for the stream") }
+    match done_with(5_000_000_000, { block => Mac.start_stream(stream, block) }) {
+        .Ok(_) => .Ok(Eyes { stream, at })
+        .Err(e) => .Err(e)
+    }
+}
+
+pub fn close_eyes(e: Eyes) needs { Mac, std.Unsafe } {
+    let _ = done_with(3_000_000_000) { block => Mac.stop_stream(e.stream, block) }
+}
+
+/// The object that macOS hands each picture to.
+priv fn watcher(at: u64) -> Obj needs { Mac } {
+    let cls = or_nil(Mac.class_pair(Mac.object_class(), c"AortaEyes", 0))
+    // Made before.
+    if cls.raw == 0 { return with_memory(class_known(), at) }
+    let _ = Mac.class_field(cls, c"at", 8, 3, c"Q")
+    let _ = Mac.class_method(cls, Mac.sel(c"stream:didOutputSampleBuffer:ofType:"), Mac.on_frame().raw(), c"v@:@^vq")
+    let promise = or_nil(Mac.protocol(c"SCStreamOutput"))
+    if promise.raw != 0 { let _ = Mac.class_promise(cls, promise) }
+    Mac.class_ready(cls)
+    with_memory(cls, at)
+}
+priv fn class_known() -> Obj needs { Mac } { or_nil(Mac.class_named(c"AortaEyes")) }
+priv fn with_memory(cls: Obj, at: u64) -> Obj needs { Mac } { let o = Mac.new(cls); let _ = Mac.set_field(o, c"at", at); o }
+
+@c_fn("aorta_mac_frame")
+pub fn frame_came(this: Obj, _cmd: Obj, _stream: Obj, sample: Obj, _kind: i64) {
+    provide { std.Unsafe } { provide { Mac } { pooled() {
+        let at: u64 = 0
+        let _ = Mac.get_field(this, c"at", mut at)
+        let list = or_nil(Mac.attachments(sample, false))
+        let image = or_nil(Mac.image_of(sample))
+        if at != 0 && list.raw != 0 && image.raw != 0 && Mac.count(list) > 0 {
+            let about = Mac.at(list, 0)
+            // 0 is a finished picture. All others say that nothing changed.
+            if whole_in(Mac.get(about, Mac.key_status().read())) == 0 {
+                let shown = whole_in(Mac.get(about, Mac.key_display_time().read())).to_u64() * peek(at, UP) / peek(at, DOWN)
+                let slot = peek(at, CAME) % FRAMES
+                let _ = Mac.lock_pixels(image, 1)
+                let from = Mac.pixels(image)
+                let row = Mac.row_bytes(image)
+                if from != 0 { for y in 0..EYE_H { let _ = Mac.copy(pixels_at(at, slot) + y * EYE_W * 4, from + y * row, EYE_W * 4) } }
+                let _ = Mac.unlock_pixels(image, 1)
+                Mac.lock(at)
+                poke(at, TIMES + slot, shown)
+                poke(at, CAME, peek(at, CAME) + 1)
+                Mac.unlock(at)
+            }
+        }
+    } } }
+}
+
+priv fn pixels_at(at: u64, slot: u64) -> u64 { at + (TIMES + FRAMES) * 8 + slot * FRAME }
+
+/// How many pictures came so far.
+pub fn Eyes.came(e: Eyes) -> u64 needs { Mac, std.Unsafe } {
+    Mac.lock(e.at)
+    let n = peek(e.at, CAME)
+    Mac.unlock(e.at)
+    n
+}
+/// When picture `n` was on the screen, on the clock of `now`.
+pub fn Eyes.time(e: Eyes, n: u64) -> u64 needs { std.Unsafe } { peek(e.at, TIMES + n % FRAMES) }
+
+/// How many hundredths of two pictures differ clearly.
+pub fn Eyes.differ(e: Eyes, a: u64, b: u64) -> u64 needs { std.Unsafe } {
+    let p = std.ffi.Ptr.from_raw<u32>(pixels_at(e.at, a % FRAMES))
+    let q = std.ffi.Ptr.from_raw<u32>(pixels_at(e.at, b % FRAMES))
+    let n: u64 = 0
+    for i in 0..EYE_W * EYE_H {
+        let x = p.read_at(i)
+        let y = q.read_at(i)
+        let most: u32 = 0
+        for shift in [0u32, 8u32, 16u32] {
+            let c = (x >> shift) & 255
+            let d = (y >> shift) & 255
+            most = std.num.max(most, if c > d { c - d } else { d - c })
+        }
+        if most > 10 { n += 1 }
+    }
+    n * 100 / (EYE_W * EYE_H)
+}

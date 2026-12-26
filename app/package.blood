@@ -1,0 +1,6 @@
+Package {
+    name: "aorta"
+    entry: "aorta.main"
+    deps: [Dep { name: "core" }, Dep { name: "mac", allow_ffi: true }]
+    ffi: Ffi { symbols: ["*", "@indirect"] }
+}

@@ -1,0 +1,136 @@
+/// The keyboard filter, on a thread of its own. Every key press on the Mac waits for `aorta_key`, so it
+/// decides with `core.Grip` and leaves the work to the main thread. If Aorta ends in any way, macOS drops the
+/// filter, and Cmd+Tab is macOS's again.
+namespace aorta
+
+extern service Own {
+    @c_symbol("aorta_key") fn on_key() -> std.ffi.CFn<fn(u64, u32, Option<mac.Obj>, u64) -> Option<mac.Obj>>
+    @c_symbol("aorta_keys") fn keys_thread() -> std.ffi.CFn<fn(u64) -> u64>
+    @c_symbol("aorta_worker") fn worker_thread() -> std.ffi.CFn<fn(u64) -> u64>
+    @c_symbol("aorta_pictures") fn pictures_thread() -> std.ffi.CFn<fn(u64) -> u64>
+    @c_symbol("aorta_go") fn on_go() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("aorta_app_news") fn on_news() -> std.ffi.CFn<fn(mac.Obj, mac.Obj, mac.Obj, u64) -> ()>
+    @c_symbol("aorta_chosen") fn on_chosen() -> std.ffi.CFn<fn(mac.Obj, mac.Obj, mac.Obj) -> ()>
+    @c_symbol("aorta_spotify") fn spotify_thread() -> std.ffi.CFn<fn(u64) -> u64>
+    @c_symbol("aorta_changed") fn on_changed() -> std.ffi.CFn<fn(mac.Obj, mac.Obj, mac.Obj) -> ()>
+    @c_symbol("aorta_colored") fn on_colored() -> std.ffi.CFn<fn(mac.Obj, mac.Obj, mac.Obj) -> ()>
+    @c_symbol("aorta_music") fn on_music() -> std.ffi.CFn<fn(mac.Obj, mac.Obj, mac.Obj) -> ()>
+    @c_symbol("aorta_heard") fn on_heard() -> std.ffi.CFn<fn(mac.Obj, mac.Obj, mac.Obj) -> ()>
+    @c_symbol("aorta_seen_key") fn on_seen_key() -> std.ffi.CFn<fn(u64, u32, Option<mac.Obj>, u64) -> Option<mac.Obj>>
+    @c_symbol("aorta_shortcut") fn on_shortcut() -> std.ffi.CFn<fn(mac.Obj, mac.Obj, u64) -> i32>
+    @c_symbol("aorta_end_of_line") fn seen_thread() -> std.ffi.CFn<fn(u64) -> u64>
+}
+
+// The filter's memory. Only `CLOSED` and `STATE` are written by two threads, one whole word at a time.
+const K_MAIL: u64 = 0
+const K_TAP: u64 = 1
+const K_HELD: u64 = 2
+const K_FINDING: u64 = 3
+/// The main thread closed the panel by itself.
+const K_CLOSED: u64 = 4
+/// 0 not decided, 1 listening, 2 refused.
+const K_STATE: u64 = 5
+/// How often macOS turned the filter off for being slow.
+const K_OFF: u64 = 6
+/// How many of our own trial keys came.
+const K_PROOF: u64 = 7
+const K_LOW: u64 = 8
+const K_HIGH: u64 = 9
+/// A bit for each letter that goes to an app with the right Cmd. The main thread writes it.
+const K_LETTERS: u64 = 10
+/// F19 with this number in it is our trial key. The filter swallows it.
+const TRIAL: i64 = 0x41_6f72_7461
+const F19: u16 = 80
+
+/// Whether keys really arrive. Since macOS 27.3 a filter can be allowed and still get no keys, when the user
+/// chose only some apps. So we send a key of our own and wait for it. While a password field has the focus,
+/// macOS hides all keys, so then this says nothing about the permission.
+pub fn keys_arrive(k: u64) -> bool needs { mac.Mac, std.Unsafe } {
+    if k == 0 { return false }
+    let had = mac.peek(k, K_PROOF)
+    let source = mac.Mac.event_source(1)
+    for down in [true, false] {
+        let e = mac.Mac.new_key(source, F19, down)
+        mac.Mac.set_flags(e, 0)
+        mac.Mac.set_event_field(e, mac.OWN_DATA, TRIAL)
+        mac.Mac.post(0, e)
+        mac.Mac.release(e)
+    }
+    mac.Mac.release(source)
+    for _ in 0..250 { if mac.peek(k, K_PROOF) > had { return true }; let _ = mac.Mac.sleep_us(2000) }
+    false
+}
+
+/// Starts the filter and waits until it listens. 0 if macOS refuses.
+pub fn start_keys(mail: u64) -> u64 needs { mac.Mac, Own, std.Unsafe } {
+    let k = mac.Mac.calloc(11, 8)
+    mac.poke(k, K_MAIL, mail)
+    if !mac.thread(Own.keys_thread().raw(), k) { return 0 }
+    for _ in 0..500 { if mac.peek(k, K_STATE) != 0 { break }; let _ = mac.Mac.sleep_us(2000) }
+    if mac.peek(k, K_STATE) == 1 { k } else { 0 }
+}
+
+/// The panel is gone, so the keys belong to the app in front again.
+pub fn let_keys_go(k: u64) needs { std.Unsafe } { if k != 0 { mac.poke(k, K_CLOSED, 1) } }
+pub fn take_letters(k: u64, letters: u64) needs { std.Unsafe } { if k != 0 { mac.poke(k, K_LETTERS, letters) } }
+pub fn times_off(k: u64) -> u64 needs { std.Unsafe } { if k == 0 { 0 } else { mac.peek(k, K_OFF) } }
+
+@c_fn("aorta_keys")
+pub fn keys_run(k: u64) -> u64 {
+    provide { std.Unsafe } { provide { mac.Mac, Own } {
+        mac.be_urgent()
+        let opened = mac.listen(true, Own.on_key().raw(), k) { tap => mac.poke(k, K_TAP, tap.address()); mac.poke(k, K_STATE, 1) }
+        if !opened { mac.poke(k, K_STATE, 2) }
+    } }
+    0
+}
+
+@c_fn("aorta_key")
+pub fn key_came(_proxy: u64, kind: u32, came: Option<mac.Obj>, k: u64) -> Option<mac.Obj> {
+    provide { std.Unsafe } { provide { mac.Mac } {
+        if kind == mac.SLOW || kind == mac.STOPPED {
+            mac.poke(k, K_OFF, mac.peek(k, K_OFF) + 1)
+            mac.Mac.tap_on(mac.obj(mac.peek(k, K_TAP)), true)
+            return came
+        }
+        let .Some(event) = came else { return .None }
+        let flags = mac.Mac.flags(event)
+        let g = core.Grip { held: mac.peek(k, K_HELD) != 0, finding: false, low: mac.peek(k, K_LOW), high: mac.peek(k, K_HIGH) }
+        let code = mac.Mac.field(event, mac.KEY_CODE).to_u64()
+        if code == F19.to_u64() && mac.Mac.field(event, mac.OWN_DATA) == TRIAL { mac.poke(k, K_PROOF, mac.peek(k, K_PROOF) + 1); return .None }
+        if kind == mac.KEY_UP {
+            if g.low | g.high == 0 { return .Some(event) }
+            let ours = g.lift(code)
+            mac.poke(k, K_LOW, g.low)
+            mac.poke(k, K_HIGH, g.high)
+            return if ours { .None } else { .Some(event) }
+        }
+        // Ordinary typing ends here.
+        if !g.held && flags & core.COMMAND == 0 && g.low | g.high == 0 { return .Some(event) }
+        if kind == mac.KEY_DOWN && !g.held {
+            if g.jump(code, flags, mac.peek(k, K_LETTERS)) is .Some(letter) {
+                mac.poke(k, K_LOW, g.low)
+                // A key that stays held goes to one app, not to all of them.
+                if mac.Mac.field(event, mac.REPEATS) == 0 { let _ = mac.post(mac.peek(k, K_MAIL), note(JUMP, letter, 0)) }
+                return .None
+            }
+        }
+        let closed = mac.peek(k, K_CLOSED) != 0
+        let v = if kind == mac.KEY_DOWN { g.press(code, flags, mac.Mac.field(event, mac.REPEATS) != 0, closed, false) } else { g.change(flags, closed) }
+        if closed { mac.poke(k, K_CLOSED, 0) }
+        mac.poke(k, K_HELD, if g.held { 1 } else { 0 })
+        mac.poke(k, K_LOW, g.low)
+        mac.poke(k, K_HIGH, g.high)
+        let mail = mac.peek(k, K_MAIL)
+        match v.note {
+            .Nothing => {}
+            .Release => { let _ = mac.post(mail, note(RELEASE, 0, 0)) }
+            .Cancel => { let _ = mac.post(mail, note(CANCEL, 0, 0)) }
+            .Press { key: _, back } => {
+                let sent = mac.Mac.field(event, mac.OWN_DATA).to_u64()
+                let _ = mac.post(mail, mac.Note { kind: PRESS, a: code, b: sent, c: mac.now(), d: if back { 1 } else { 0 }, e: if mac.Mac.field(event, mac.REPEATS) != 0 { 1 } else { 0 }, ..mac.EMPTY })
+            }
+        }
+        if v.eat { .None } else { .Some(event) }
+    } }
+}

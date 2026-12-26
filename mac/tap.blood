@@ -1,0 +1,42 @@
+/// Filters on key presses ("event taps"). macOS ends a filter as soon as its program ends, also after a crash.
+namespace mac
+
+pub const KEY_DOWN: u32 = 10
+pub const KEY_UP: u32 = 11
+pub const MODIFIERS: u32 = 12
+pub const SLOW: u32 = 0xffff_fffe
+pub const STOPPED: u32 = 0xffff_ffff
+pub const KEY_CODE: u32 = 9
+/// 1 if the key is held and macOS repeats it.
+pub const REPEATS: u32 = 8
+/// A number that whoever sends a key can put into it. Our speed test puts the time there.
+pub const OWN_DATA: u32 = 42
+
+/// Listens on this thread to keys, and never returns once it does. False if macOS doesn't allow it. `call` is
+/// told about each key, and `opened` gets the filter itself before the first one. A filter at the `front`
+/// comes before macOS's own shortcuts and may swallow keys. One at the end only listens, after all others.
+pub fn listen(front: bool, call: u64, data: u64, opened: Obj -> ()) -> bool needs { Mac, std.Unsafe } {
+    let kinds = 1u64 << KEY_DOWN | 1u64 << KEY_UP | 1u64 << MODIFIERS
+    let tap = if front { or_nil(Mac.tap(0, 0, 0, kinds, call, data)) } else { or_nil(Mac.tap(1, 1, 1, kinds, call, data)) }
+    if tap.raw == 0 { return false }
+    opened(tap)
+    Mac.add_source(Mac.this_loop(), Mac.tap_source(0, tap, 0), Mac.common_modes().read())
+    Mac.tap_on(tap, true)
+    Mac.run_loop()
+    true
+}
+
+/// The filters that a program has, as macOS counts them.
+pub fn taps_of(pid: i32) -> Vec<TapInfo> needs { Mac, std.Unsafe } {
+    let out: Vec<TapInfo> = []
+    let list = Mac.calloc(64, std.mem.size_of<TapInfo>())
+    let n: u32 = 0
+    if Mac.taps(64, list, mut n) == 0 {
+        for i in 0..std.num.min(n, 64u32).to_u64() {
+            let one = std.ffi.Ptr.from_raw<TapInfo>(list).read_at(i)
+            if one.owner == pid { out.push(one) }
+        }
+    }
+    Mac.free(list)
+    out
+}

@@ -1,0 +1,95 @@
+/// How busy this Mac is.
+namespace mac
+
+/// The ticks of all cores since the start: those that worked, and all.
+@derive(Copy) pub struct Ticks { busy: u64, all: u64 }
+
+/// `host` comes from `Mac.this_host()`, once: every call of it would hold one more port.
+pub fn ticks(host: u32) -> Ticks needs { Mac, std.Unsafe } {
+    let room = Mac.calloc(4, 8)
+    // Two words: user and system, idle and nice.
+    let count: u32 = 4
+    let ok = Mac.host_numbers(host, 3, room, mut count) == 0
+    let a = peek(room, 0); let b = peek(room, 1)
+    Mac.free(room)
+    if !ok { return Ticks { busy: 0, all: 0 } }
+    let busy = (a & 0xffff_ffff) + (a >> 32) + (b >> 32)
+    Ticks { busy, all: busy + (b & 0xffff_ffff) }
+}
+
+/// The memory in use in bytes, as Activity Monitor counts it: of apps, wired, and compressed. 0 if macOS doesn't say.
+pub fn memory_used(host: u32) -> u64 needs { Mac, std.Unsafe } {
+    // vm_statistics64: 38 numbers of 4 bytes.
+    let room = Mac.calloc(19, 8)
+    let count: u32 = 38
+    let ok = Mac.host_numbers_64(host, 4, room, mut count) == 0
+    let wired = peek(room, 1) >> 32
+    let purgeable = peek(room, 11) & 0xffff_ffff
+    let compressed = peek(room, 16) & 0xffff_ffff
+    let of_apps = peek(room, 17) >> 32
+    Mac.free(room)
+    if !ok { return 0 }
+    (of_apps - std.num.min(purgeable, of_apps) + wired + compressed) * system_number(c"hw.pagesize")
+}
+
+/// A number that macOS knows by name, or 0.
+pub fn system_number(name: std.ffi.CStr) -> u64 needs { Mac } {
+    let bytes: [u8; 8] = [0; 8]
+    let size: u64 = 8
+    if Mac.system_value(name, mut bytes, mut size, 0, 0) != 0 { return 0 }
+    let out: u64 = 0
+    for i in 0..size { out = out | bytes[i].to_u64() << (8 * i).to_u32() }
+    out
+}
+
+/// How full the battery is in percent, and whether the Mac gets power. None without a battery.
+pub fn battery() -> Option<(u64, bool)> needs { Mac, std.Unsafe } {
+    let .Some(power) = Mac.power() else { return .None }
+    let list = or_nil(Mac.power_sources(power))
+    let out: Option<(u64, bool)> = .None
+    if list.raw != 0 {
+        for i in 0..Mac.count(list) {
+            let one = or_nil(Mac.power_source(power, Mac.at(list, i)))
+            // Not the battery of a keyboard or an emergency supply.
+            if text_in(one, "Type") != "InternalBattery" { continue }
+            let most = std.num.max(count_in(one, "Max Capacity"), 1)
+            out = .Some((std.num.clamp(count_in(one, "Current Capacity") * 100 / most, 0, 100).to_u64(), text_in(one, "Power Source State") == "AC Power"))
+        }
+        Mac.release(list)
+    }
+    Mac.release(power)
+    out
+}
+
+/// The bytes that came in over cable and Wi-Fi, in 32 bits for each: after 4 GB macOS begins again at 0.
+pub fn came_in() -> Vec<(str, u64)> needs { Mac, std.Unsafe } {
+    let out: Vec<(str, u64)> = []
+    let list: u64 = 0
+    if Mac.networks(mut list) != 0 { return out }
+    let at = list
+    while at != 0 {
+        // ifaddrs: the next one, the name, flags, the address, two more, and the numbers.
+        let who = peek(at, 3)
+        let numbers = peek(at, 6)
+        // A tunnel would count what its cable counts already.
+        if who != 0 && numbers != 0 && (peek(who, 0) >> 8) & 255 == 18 {
+            let name = text_at(peek(at, 1), 16)
+            if name.starts_with("en") { out.push((name, peek(numbers, 5) & 0xffff_ffff)) }
+        }
+        at = peek(at, 0)
+    }
+    Mac.drop_networks(list)
+    out
+}
+
+/// The free room on the disk of the system in bytes, as Finder says it, or 0. macOS may think about it for a while.
+pub fn disk_free() -> u64 needs { Mac, std.Unsafe } {
+    let name = ns("NSURLVolumeAvailableCapacityForImportantUsageKey")
+    let names = Mac.autorelease(Mac.new(Mac.array_class()))
+    Mac.add(names, name)
+    let facts = or_nil(Mac.facts(Mac.file_url(Mac.url_class(), ns("/System/Volumes/Data")), names, 0))
+    std.num.max(count_in(facts, "NSURLVolumeAvailableCapacityForImportantUsageKey"), 0).to_u64()
+}
+
+/// The time, as the user wants it written.
+pub fn clock_text() -> str needs { Mac, std.Unsafe } { text_of(Mac.time_text(Mac.time_class(), Mac.soon(Mac.date_class(), 0.0), 0, 1)) }

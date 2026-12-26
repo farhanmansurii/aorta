@@ -1,0 +1,85 @@
+/// Which windows are real, and how apps are asked about them without waiting for a frozen one.
+namespace core
+
+/// What macOS's window server says about one window. It answers for frozen apps too, but also lists
+/// helper windows that nobody can see.
+pub struct Seen { id: u32, pid: i32, layer: i64, alpha: f64, w: f64, h: f64, on_screen: bool, on_space: bool, title: str }
+/// What the app itself says about one window.
+pub struct Told { id: u32, title: str, normal: bool, minimized: bool }
+pub enum Answer { Nothing, Windows(Vec<Told>) }
+/// An answer and the time it came.
+pub struct Reply { answer: Answer, at: u64 }
+
+const LEAST_W: f64 = 100.0
+const LEAST_H: f64 = 50.0
+
+priv fn may_be_real(s: Seen) -> bool { s.layer == 0 && s.alpha > 0.01 && s.w >= LEAST_W && s.h >= LEAST_H }
+
+/// The windows of one app. An app that is asked tells only about this Space, so windows on other Spaces come
+/// from the window server.
+pub fn windows_of(pid: i32, seen: [Seen], answer: Answer) -> Vec<Window> {
+    let out: Vec<Window> = []
+    if answer is .Windows(told) {
+        for t in told {
+            if !t.normal { continue }
+            for s in seen { if s.id == t.id {
+                let title = if t.title.is_empty() { s.title.clone() } else { t.title.clone() }
+                out.push(Window { id: t.id, pid, title, w: s.w, h: s.h, place: if t.minimized { .Minimized } else { .Here } })
+            } }
+        }
+    }
+    for s in seen {
+        if s.pid != pid || !may_be_real(s) || out.any({ w => w.id == s.id }) { continue }
+        // The app answered and left out a window that is on this Space: a helper window.
+        if answer is .Windows(told) { if s.on_screen || told.any({ t => t.id == s.id }) { continue } }
+        if !s.on_screen && !s.on_space { continue }
+        out.push(Window { id: s.id, pid, title: s.title.clone(), w: s.w, h: s.h, place: if s.on_screen { .Here } else { .Elsewhere } })
+    }
+    out
+}
+
+/// Remembers which apps gave no answer, and leaves them alone for a while.
+pub struct Asker { silent: Vec<(i32, u64)>, met: Vec<i32> }
+
+/// How long an app without an answer is left alone.
+pub const REST: u64 = 5_000_000_000
+
+pub fn Asker.new() -> Asker { Asker { silent: [], met: [] } }
+
+/// Asks each app in turn. An app without an answer keeps the windows that are known: nobody is told anything
+/// new about it, except once if nothing is known yet.
+pub fn Asker.round(mut a: Asker, pids: [i32], seen: [Seen], now: u64, ask: i32 -> Reply, tell: (i32, Vec<Window>) -> ()) {
+    let time = now
+    for pid in pids {
+        if a.silent.any({ s => s.0 == pid && time < s.1 }) { continue }
+        let left: Vec<(i32, u64)> = []
+        for s in a.silent { if s.0 != pid { left.push(s) } }
+        a.silent = left
+        let r = ask(pid)
+        time = r.at
+        if r.answer is .Nothing {
+            a.silent.push((pid, time + REST))
+            if a.met.contains(pid) { continue }
+        }
+        if !a.met.contains(pid) { a.met.push(pid) }
+        tell(pid, windows_of(pid, seen, r.answer))
+    }
+}
+
+/// Whether some app has to be asked again, and when.
+pub fn Asker.next(a: Asker) -> Option<u64> {
+    let at: Option<u64> = .None
+    for s in a.silent { if at is .Some(t) { if s.1 < t { at = .Some(s.1) } } else { at = .Some(s.1) } }
+    at
+}
+
+pub fn Asker.ended(mut a: Asker, pid: i32) {
+    let left: Vec<(i32, u64)> = []
+    for s in a.silent { if s.0 != pid { left.push(s) } }
+    a.silent = left
+    let met: Vec<i32> = []
+    for m in a.met { if m != pid { met.push(m) } }
+    a.met = met
+}
+
+pub fn Asker.is_silent(a: Asker, pid: i32) -> bool { a.silent.any({ s => s.0 == pid }) }

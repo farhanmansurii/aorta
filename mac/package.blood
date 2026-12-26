@@ -1,0 +1,4 @@
+Package {
+    name: "mac"
+    ffi: Ffi { symbols: ["*", "@indirect"] }
+}

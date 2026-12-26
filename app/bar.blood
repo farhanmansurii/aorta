@@ -1,0 +1,233 @@
+/// The pane under the cells: what plays, and how busy the Mac is. core/bar.blood says where everything goes.
+namespace aorta
+
+/// What plays. `cover` is an image, or 0. The song takes `length` ms, or 0 if nobody said. It was at `was` when it was `at`.
+struct Player { bundle: str, title: str, artist: str, plays: bool, cover: u64, length: u64, was: u64, at: u64 }
+/// How far the song is now, in ms.
+fn Player.reached(p: Player) -> u64 needs { mac.Mac } {
+    let now = p.was + (if p.plays { (mac.now() - p.at) / 1_000_000 } else { 0 })
+    if p.length > 0 { std.num.min(now, p.length) } else { now }
+}
+
+/// What one widget shows. "–" while nothing is known.
+struct Said { symbol: str, text: str, alarm: core.Alarm }
+
+/// The layers of the bar, and what they show now, so that only changes cost something.
+struct Strip { line: mac.Obj, cover: mac.Obj, words: mac.Obj, buttons: Vec<mac.Obj>, symbols: Vec<mac.Obj>, numbers: Vec<mac.Obj>, says: str, badge: u64, plays: Option<bool>, drawn: Vec<str>, texts: Vec<str>, track: mac.Obj, done: mac.Obj, times: Vec<mac.Obj>, timed: Vec<str> }
+
+/// The last look at the Mac. `next` is when to look again, 0 while nobody sees it.
+struct Stats { host: u32, ticks: mac.Ticks, cpu: u64, hot: bool, came: Vec<(str, u64)>, came_at: u64, power: Option<(u64, bool)>, said: Vec<Said>, next: u64 }
+
+fn no_stats() -> Stats needs { mac.Mac, std.Unsafe } {
+    let said: Vec<Said> = []
+    for name in ["cpu", "memorychip", "network", "internaldrive", "battery.100percent", "clock"] { said.push(Said { symbol: name.clone(), text: "–", alarm: .No }) }
+    let host = mac.Mac.this_host()
+    Stats { host, ticks: mac.ticks(host), cpu: 0, hot: false, came: [], came_at: 0, power: mac.battery(), said, next: 0 }
+}
+
+/// Looks at everything that is switched on. The first look of an opening only begins to count what needs two.
+fn measure(mut a: App, first: bool) needs { mac.Mac, std.Unsafe } {
+    let s = a.settings
+    let now = mac.now()
+    if s.is("cpu", "yes") {
+        let t = mac.ticks(a.stats.host)
+        if !first { if core.busy((a.stats.ticks.busy, a.stats.ticks.all), (t.busy, t.all)) is .Some(n) {
+            a.stats.hot = core.cpu_is_hot(n, a.stats.cpu, a.stats.hot)
+            a.stats.cpu = n
+            a.stats.said[core.CPU].text = "$n%"
+            a.stats.said[core.CPU].alarm = if a.stats.hot { .Warning } else { .No }
+        } }
+        a.stats.ticks = t
+    }
+    if s.is("memory", "yes") {
+        a.stats.said[core.MEMORY].text = core.memory_text(mac.memory_used(a.stats.host))
+        a.stats.said[core.MEMORY].alarm = core.memory_alarm(mac.system_number(c"kern.memorystatus_vm_pressure_level"))
+    }
+    if s.is("network", "yes") {
+        let came = mac.came_in()
+        if !first && now > a.stats.came_at {
+            let more: u64 = 0
+            for one in came { for old in a.stats.came { if old.0 == one.0 { more += (one.1 + 0x1_0000_0000 - old.1) & 0xffff_ffff } } }
+            a.stats.said[core.NETWORK].text = core.rate_text(more * 1000 / std.num.max((now - a.stats.came_at) / 1_000_000, 1))
+        }
+        a.stats.came = came
+        a.stats.came_at = now
+    }
+    // macOS takes up to 50 ms for this, so the worker asks.
+    if s.is("disk", "yes") && first && a.worker != 0 { let _ = mac.post(a.worker, note(LOOK_AT_DISK, 0, 0)) }
+    if s.is("battery", "yes") {
+        a.stats.power = mac.battery()
+        if a.stats.power is .Some(b) { a.stats.said[core.BATTERY] = Said { symbol: core.battery_symbol(b.0, b.1), text: "${b.0}%", alarm: core.battery_alarm(b.0, b.1) } }
+    }
+    if s.is("clock", "yes") { a.stats.said[core.CLOCK].text = mac.clock_text() }
+    a.stats.next = now + (if first { 250_000_000 } else { 1_000_000_000 })
+}
+
+/// Looks, and shows what it found.
+fn tick(mut a: App, first: bool) needs { mac.Mac, std.Unsafe } {
+    measure(mut a, first)
+    mac.at_once() { for p in mut a.panels { fill_numbers(mut p, a.stats.said); if a.player is .Some(now) { fill_time(mut p, now) } }; for p in mut a.prefs.preview { fill_numbers(mut p, a.stats.said) } }
+    mac.Mac.flush(mac.Mac.transaction_class())
+}
+
+priv fn number_font() -> mac.Obj needs { mac.Mac } { mac.Mac.number_font(mac.Mac.font_class(), 12.0, 0.23) }
+
+/// The room for the number of each widget that is on. As wide as the widest usual one, so that nothing moves.
+fn widths(s: core.Settings, stats: Stats) -> [f64; 6] needs { mac.Mac, std.Unsafe } {
+    let out: [f64; 6] = [0.0; 6]
+    let font = number_font()
+    let clock = ""
+    if s.is("clock", "yes") { let now = mac.clock_text(); for i in 0..now.len() { let c = now.byte(i); if c < 128 { clock = "$clock${if c >= 48 && c <= 57 { "8" } else { now[i..i + 1] }}" } } }
+    let widest: [str; 6] = ["88%", "88.8 GB", "88.8 MB/s", "888 GB", if stats.power is .Some(b) { if b.0 == 100 { "100%" } else { "88%" } } else { "" }, clock]
+    for i in 0..6u64 { if s.is(core.WIDGETS[i], "yes") && !widest[i].is_empty() { out[i] = mac.width_of(widest[i], font).ceil() } }
+    out
+}
+
+fn new_strip(ground: mac.Obj, ink: u32) -> Strip needs { mac.Mac } {
+    let s = Strip { line: mac.new_layer(ground), cover: mac.new_layer(ground), words: mac.new_layer(ground), buttons: [], symbols: [], numbers: [], says: "", badge: 0, plays: .None, drawn: [], texts: [], track: mac.new_layer(ground), done: mac.new_layer(ground), times: [mac.new_layer(ground), mac.new_layer(ground)], timed: ["", ""] }
+    paint(s.line, ink, 0.14)
+    paint(s.track, ink, 0.2)
+    paint(s.done, ink, 0.9)
+    for l in [s.track, s.done] { mac.Mac.set_radius(l, 2.0) }
+    // Its corners run along those of the pane.
+    mac.Mac.set_radius(s.cover, 16.0)
+    mac.soften(s.cover)
+    mac.Mac.set_clips(s.cover, true)
+    for _ in 0..3 { s.buttons.push(mac.new_layer(ground)) }
+    for _ in 0..6 { s.symbols.push(mac.new_layer(ground)); s.numbers.push(mac.new_layer(ground)); s.drawn.push(""); s.texts.push("") }
+    s
+}
+
+priv fn hand_over(l: mac.Obj, image: mac.Obj) needs { mac.Mac } { mac.Mac.set_contents(l, image.some()); if !image.is_nil() { mac.Mac.release(image) } }
+
+/// Puts a symbol into the middle of a box, on whole pixels.
+fn put_symbol(l: mac.Obj, name: str, size: f64, weight: f64, scale: f64, ink: mac.Obj, b: core.Box) needs { mac.Mac, std.Unsafe } {
+    let (image, s) = mac.symbol_of(name, size, weight, scale, ink)
+    mac.Mac.set_frame(l, mac.Rect { x: ((b.x + (b.w - s.x) / 2.0) * scale).round() / scale, y: ((b.y + (b.h - s.y) / 2.0) * scale).round() / scale, w: s.x, h: s.y })
+    hand_over(l, image)
+}
+
+/// Fills the bar. What the layout has no room for goes away.
+fn fill_strip(mut p: Panel, player: Option<Player>, icon: u64, said: Vec<Said>, style: Style) needs { mac.Mac, std.Unsafe } {
+    let l = p.layout
+    let plays = l.shape.player && player is .Some(_)
+    mac.at_once() {
+        // Between the player and the numbers.
+        mac.Mac.set_hidden(p.strip.line, !plays || l.bar.count == 0)
+        mac.Mac.set_frame(p.strip.line, mac.Rect { x: l.bar.line_x, y: 20.0, w: 1.0, h: l.bar.h - 40.0 })
+        for one in [p.strip.track, p.strip.done, p.strip.times[0], p.strip.times[1]] { mac.Mac.set_hidden(one, !plays) }
+        mac.Mac.set_hidden(p.strip.cover, !plays)
+        mac.Mac.set_hidden(p.strip.words, !plays)
+        for b in p.strip.buttons { mac.Mac.set_hidden(b, !plays) }
+        if plays { if player is .Some(now) { fill_player(mut p, now, icon, style) } }
+        fill_numbers(mut p, said)
+    }
+}
+
+priv fn fill_player(mut p: Panel, now: Player, icon: u64, style: Style) needs { mac.Mac, std.Unsafe } {
+    let b = p.layout.bar
+    mac.Mac.set_frame(p.strip.cover, mac.Rect { x: 16.0, y: 16.0, w: core.COVER, h: core.COVER })
+    // An icon has its own edge already.
+    if now.cover != 0 { edge(p.strip.cover, p.ink, 0.14) } else { mac.Mac.set_border_width(p.strip.cover, 0.0) }
+    if icon == 0 && p.strip.badge != 1 {
+        // No cover and no icon: a note on a quiet tile.
+        let ink = mac.color(p.ink, 0.6)
+        let quiet = mac.color(p.ink, 0.14)
+        let k = p.scale
+        let side = core.COVER * k
+        let (note, s) = mac.symbol_of("music.note", 24.0, 0.23, k, ink)
+        hand_over(p.strip.cover, mac.drawn(side.to_u64(), side.to_u64()) { c =>
+            mac.Mac.fill_color(c, quiet)
+            mac.Mac.fill(c, mac.Rect { x: 0.0, y: 0.0, w: side, h: side })
+            if !note.is_nil() { mac.Mac.draw_image(c, mac.Rect { x: ((side - s.x * k) / 2.0).round(), y: ((side - s.y * k) / 2.0).round(), w: s.x * k, h: s.y * k }, note) }
+        })
+        if !note.is_nil() { mac.Mac.release(note) }
+        mac.Mac.release(ink)
+        mac.Mac.release(quiet)
+        p.strip.badge = 1
+    }
+    if icon != 0 && p.strip.badge != icon { mac.Mac.set_contents(p.strip.cover, mac.obj(icon).some()); p.strip.badge = icon }
+    let w = b.words_w
+    mac.Mac.set_frame(p.strip.words, mac.Rect { x: b.words_x, y: 16.0, w, h: 36.0 })
+    let says = "$w ${style.font} ${now.title}\n${now.artist}"
+    if p.strip.says != says {
+        let k = p.scale
+        let strong = mac.color(p.ink, 1.0)
+        let weak = mac.color(p.ink, 0.66)
+        hand_over(p.strip.words, mac.drawn((w * k).to_u64(), (36.0 * k).to_u64()) { c =>
+            mac.write_line(c, now.title, mac.font_of(style.font, 13.0 * k, 0.3), strong, 0.0, 21.0 * k, w * k, false)
+            mac.write_line(c, now.artist, mac.font_of(style.font, 12.0 * k, 0.0), weak, 0.0, 5.0 * k, w * k, false)
+        })
+        mac.Mac.release(strong)
+        mac.Mac.release(weak)
+        p.strip.says = says
+    }
+    for i in 0u64..3 {
+        // Only its place changes, unless the middle one has to show something else.
+        let c = p.layout.control(i)
+        if p.strip.plays == .Some(now.plays) { let f = mac.Mac.frame(p.strip.buttons[i]); let off = if i == 1 && !now.plays { 0.5 } else { 0.0 }; mac.Mac.set_frame(p.strip.buttons[i], mac.Rect { x: ((c.x + off + (c.w - f.w) / 2.0) * p.scale).round() / p.scale, y: ((c.y + (c.h - f.h) / 2.0) * p.scale).round() / p.scale, w: f.w, h: f.h }); continue }
+        let ink = mac.color(p.ink, if i == 1 { 1.0 } else { 0.73 })
+        let name = if i == 0 { "backward.fill" } else if i == 2 { "forward.fill" } else if now.plays { "pause.fill" } else { "play.fill" }
+        // The middle of a triangle looks as if it were too far left.
+        put_symbol(p.strip.buttons[i], name, if i == 1 { 20.0 } else { 15.0 }, 0.23, p.scale, ink, core.Box { x: c.x + (if i == 1 && !now.plays { 0.5 } else { 0.0 }), y: c.y, w: c.w, h: c.h })
+        mac.Mac.release(ink)
+    }
+    p.strip.plays = .Some(now.plays)
+    fill_time(mut p, now)
+}
+
+/// How far the song is: a line, and under its ends the time that went and the time that is left.
+priv fn fill_time(mut p: Panel, now: Player) needs { mac.Mac, std.Unsafe } {
+    let b = p.layout.bar
+    if !p.layout.shape.player { return }
+    let known = now.length > 0
+    let reached = now.reached()
+    let part = if known { reached.to_f64() / now.length.to_f64() } else { 0.0 }
+    let texts: [str; 2] = if known { [core.time_text(reached), "-${core.time_text(now.length - reached)}"] } else { ["", ""] }
+    let line = mac.Rect { x: b.words_x, y: 60.0, w: b.time_w, h: 4.0 }
+    mac.Mac.set_frame(p.strip.track, line)
+    mac.Mac.set_frame(p.strip.done, mac.Rect { x: line.x, y: line.y, w: (b.time_w * part * p.scale).round() / p.scale, h: 4.0 })
+    let k = p.scale
+    for i in 0..2u64 {
+        let font = mac.Mac.number_font(mac.Mac.font_class(), 10.0 * k, 0.23)
+        let w = 48.0
+        // The later one ends where the line ends.
+        let x = if i == 0 { b.words_x } else { b.words_x + b.time_w - (mac.width_of(texts[1], font) / k).ceil() }
+        mac.Mac.set_frame(p.strip.times[i], mac.Rect { x, y: 67.0, w, h: 14.0 })
+        if p.strip.timed[i] == texts[i] { continue }
+        let ink = mac.color(p.ink, 0.66)
+        hand_over(p.strip.times[i], if texts[i].is_empty() { mac.NIL } else { mac.drawn((w * k).to_u64(), (14.0 * k).to_u64()) { c => mac.write_line(c, texts[i], font, ink, 0.0, 3.5 * k, w * k, false) } })
+        mac.Mac.release(ink)
+        p.strip.timed[i] = texts[i].clone()
+    }
+}
+
+/// The numbers. Draws only those that changed.
+fn fill_numbers(mut p: Panel, said: Vec<Said>) needs { mac.Mac, std.Unsafe } {
+    for i in 0..6u64 {
+        let place = p.layout.widget(i)
+        mac.Mac.set_hidden(p.strip.symbols[i], place is .None)
+        mac.Mac.set_hidden(p.strip.numbers[i], place is .None)
+        let .Some(at) = place else { continue }
+        let one = said[i].clone()
+        let light = p.ink == ON_DARK
+        let color: u32 = match one.alarm { .No => p.ink, .Warning => if light { 0xff9f0a } else { 0xb25000 }, .Critical => if light { 0xff6961 } else { 0xd70015 } }
+        let calm = one.alarm == .No
+        let symbol = "${one.symbol} $color ${at.0.x} ${at.0.y}"
+        if p.strip.drawn[i] != symbol {
+            let ink = mac.color(color, if calm { 0.73 } else { 1.0 })
+            put_symbol(p.strip.symbols[i], one.symbol, 13.0, 0.23, p.scale, ink, at.0)
+            mac.Mac.release(ink)
+            p.strip.drawn[i] = symbol
+        }
+        mac.Mac.set_frame(p.strip.numbers[i], mac.Rect { x: at.1.x, y: at.1.y, w: at.1.w, h: at.1.h })
+        let text = "${one.text} $color ${at.1.w}"
+        if p.strip.texts[i] != text {
+            let k = p.scale
+            let ink = mac.color(color, if !calm { 1.0 } else if one.text == "–" { 0.4 } else { 0.9 })
+            hand_over(p.strip.numbers[i], mac.drawn((at.1.w * k).to_u64(), (at.1.h * k).to_u64()) { c => mac.write_line(c, one.text, mac.Mac.number_font(mac.Mac.font_class(), 12.0 * k, 0.23), ink, 0.0, 3.5 * k, at.1.w * k, false) })
+            mac.Mac.release(ink)
+            p.strip.texts[i] = text
+        }
+    }
+}
