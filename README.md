@@ -6,7 +6,7 @@ Every window, your music and your Mac's vitals, in the same Liquid Glass as macO
 ![The switcher with five apps, and a music player with widgets below it](docs/icons.png)
 
 ```sh
-brew install --cask farhanmansurii/tap/aorta
+brew install --cask farhanmansurii/tap/aorta && aorta start
 ```
 
 Needs macOS 15 or later on Apple silicon. Free and open source.
