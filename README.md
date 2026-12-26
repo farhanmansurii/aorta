@@ -3,7 +3,9 @@
 <p align="center"><b>The ⌘ Tab your Mac should have come with.</b><br>
 Every window, your music and your Mac's vitals, in the same Liquid Glass as macOS's own switcher.</p>
 
-![The switcher with five apps, and a music player with widgets below it](docs/icons.png)
+[![Watch the 34-second film: one hold of ⌘, from app to app, through windows, workspaces and songs](docs/video.png)](docs/aorta.mp4)
+
+<p align="center"><a href="docs/aorta.mp4">Watch the film</a> (34 seconds, with sound: the music in it is the song in the player)</p>
 
 ```sh
 brew install --cask farhanmansurii/tap/aorta && aorta start
@@ -15,6 +17,7 @@ Needs macOS 15 or later on Apple silicon. Free and open source.
 
 - **It looks like it belongs.** The same glass, corners, icon size and type as the switcher of macOS 27. It follows your Liquid Glass slider, and dark and light.
 - **It goes to windows, not just apps.** Also to minimized ones, and to those on other Spaces.
+- **It knows your tiling workspaces.** With Rift, AeroSpace or yabai, each window says which workspace it is on.
 - **It plays your music.** ⌘ Tab, then `N`. The song changes, and you stay where you are.
 - **It is small.** A native app of less than 2 MB that uses about 25 MB of memory. No Electron, no web view.
 - **It is quick.** The switcher is built before you need it, so opening it takes Aorta about 1 ms of work.[^1]
@@ -22,6 +25,8 @@ Needs macOS 15 or later on Apple silicon. Free and open source.
 ## Three views
 
 Press `V` in the switcher to change between them.
+
+![Icons: the switcher with six apps, and a music player with widgets below it](docs/icons.png)
 
 | Windows | List |
 |---|---|
@@ -49,6 +54,12 @@ The **right ⌘ and a letter** opens the app whose name starts with it, without 
 ![The settings window with a live preview](docs/settings.png)
 
 A live preview shows each change: view, how strong the glass is, position, icon and text size, font, spacing, corners. Choose widgets for CPU, memory, battery, network, disk space and the time. Hide apps that you never switch to.
+
+## Tiling window managers
+
+Aorta shows the workspace of each window in its subtitle, like `web · Safari`. There is nothing to set up: if [Rift](https://github.com/acsandmann/rift), [AeroSpace](https://github.com/nikitabobko/AeroSpace) or [yabai](https://github.com/koekeishiya/yabai) runs, Aorta asks it when you press ⌘ Tab. Turn it off in Settings → Size & Text → Workspaces.
+
+Tested with Rift 0.9. AeroSpace and yabai are built from their documentation, so [tell me](https://github.com/farhanmansurii/aorta/issues) if something is off.
 
 ## Music
 

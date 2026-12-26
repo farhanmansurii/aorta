@@ -1,0 +1,46 @@
+/// Which workspace a window is on, as the tiling window managers tell it: Rift, AeroSpace and yabai. Each comes with a
+/// command that prints it, and all of them use the window numbers of macOS.
+namespace mac
+
+/// What the first of them that answers says: each window with the name of its workspace. This waits for the command.
+pub fn desks() -> Vec<(u32, str)> needs { Mac, std.Unsafe } {
+    let places: [str; 3] = ["/opt/homebrew/bin/", "/usr/local/bin/", "${home()}/.cargo/bin/"]
+    for place in places {
+        let out: Vec<(u32, str)> = []
+        for w in objects(said_by("${place}rift-cli", ["query", "workspaces"])) {
+            for one in list_in(w, "windows") { out.push((count_in(one, "window_server_id").to_u32(), core.desk_name(text_in(w, "name"), count_in(w, "index").to_u64() + 1))) }
+        }
+        if out.is_empty() { out = core.desk_lines(text_from(said_by("${place}aerospace", ["list-windows", "--all", "--format", "%{window-id}%{tab}%{workspace}"]))) }
+        if out.is_empty() { for w in objects(said_by("${place}yabai", ["-m", "query", "--spaces"])) {
+            for n in list_in(w, "windows") { if Mac.type_of(n) == Mac.number_type() { out.push((Mac.whole(n).to_u32(), core.desk_name(text_in(w, "label"), count_in(w, "index").to_u64()))) } }
+        } }
+        if !out.is_empty() { return out }
+    }
+    []
+}
+
+/// What a command prints, or nil if it is not there.
+priv fn said_by(path: str, words: Vec<str>) -> Obj needs { Mac, std.Unsafe } {
+    if !Mac.may_run(Mac.files(Mac.files_class()), ns(path)) { return NIL }
+    let task = Mac.autorelease(Mac.new(Mac.task_class()))
+    let list = Mac.autorelease(Mac.new(Mac.array_class()))
+    for w in words { Mac.add(list, ns(w)) }
+    let pipe = Mac.pipe(Mac.pipe_class())
+    Mac.set_program(task, Mac.file_url(Mac.url_class(), ns(path)))
+    Mac.set_words(task, list)
+    Mac.set_said(task, pipe)
+    Mac.set_errors(task, Mac.nowhere(Mac.handle_class()))
+    if !Mac.launch(task, 0) { return NIL }
+    or_nil(Mac.read_all(Mac.reads(pipe)))
+}
+
+priv fn text_from(data: Obj) -> str needs { Mac, std.Unsafe } { if data.raw == 0 { "" } else { long_text_of(Mac.autorelease(or_nil(Mac.string_from(Mac.alloc(Mac.string_class()), data, 4)))) } }
+
+/// The objects of a JSON list that is all of the text.
+priv fn objects(data: Obj) -> Vec<Obj> needs { Mac } {
+    let out: Vec<Obj> = []
+    if data.raw == 0 { return out }
+    let it = or_nil(Mac.json(Mac.json_class(), data, 0, 0))
+    if it.raw != 0 && Mac.type_of(it) == Mac.list_type() { for i in 0..Mac.count(it) { out.push(Mac.at(it, i)) } }
+    out
+}

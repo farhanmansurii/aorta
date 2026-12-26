@@ -44,7 +44,7 @@ pub fn sections(page: str, s: Settings) -> Vec<Section> {
     if page == "Size & Text" {
         let text: Vec<str> = ["font", "title", "weight"]
         if !s.is("view", "list") { text = ["titles"]; if s.is("titles", "yes") { if icons { text.push("names") }; text.push("font"); text.push("title"); text.push("weight") } }
-        if s.is("view", "list") || s.is("titles", "yes") { text.push("subtitles"); if s.is("subtitles", "yes") { text.push("subtitle") } }
+        if s.is("view", "list") || s.is("titles", "yes") { text.push("subtitles"); if s.is("subtitles", "yes") { text.push("subtitle"); text.push("desks") } }
         return [section("Size", ["size", if icons { "icon" } else if s.is("view", "list") { "row" } else { "preview" }], false), section("Text", text, false), section("Spacing", ["padding", "inset", "gap", "corners"], false)]
     }
     if page == "Player & Widgets" { return [section("Player", ["music"], false), section("Widgets", ["cpu", "memory", "battery", "network", "disk", "clock"], false)] }
@@ -111,6 +111,7 @@ pub fn all_settings() -> Vec<Setting> {
         number("Size & Text", "title", "Name Size", "", "13", 9, 24)
         choice("Size & Text", "weight", "Name Weight", "", "semibold", [("regular", "Regular"), ("medium", "Medium"), ("semibold", "Semibold"), ("bold", "Bold")])
         switch("Size & Text", "subtitles", "Subtitles", "The title of the window, under the name.", "yes")
+        switch("Size & Text", "desks", "Workspaces", "From Rift, AeroSpace or yabai, in the subtitle.", "yes")
         number("Size & Text", "subtitle", "Subtitle Size", "", "11", 8, 20)
         switch("Player & Widgets", "music", "Player", "Appears under the switcher when something plays.", "yes")
         switch("Player & Widgets", "cpu", "CPU", "", "yes")

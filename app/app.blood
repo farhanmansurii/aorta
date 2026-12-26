@@ -20,6 +20,8 @@ struct App {
     live: bool, look_at: u64, prefs: Prefs, spotify: u64, spotify_says: str, stats: Stats, access: Access
     /// When new glass is there, and can be made as strong as the user wants it.
     pour_at: u64
+    /// The workspace of each window, if a tiling manager runs, and what is being told of it.
+    desks: Vec<(u32, str)>, new_desks: Vec<(u32, str)>, desk_worker: u64
      pressed: mac.Note, ready: bool, openings: u64
 }
 
@@ -37,14 +39,14 @@ fn start_app(move options: Options) -> App needs { mac.Mac, Own, std.Unsafe } {
         dark: false, book: core.Book.new(), rows: [], choice: core.Choice.new(), store: Store { icons: Map.new<i32, u64>(), pictures: Map.new<u32, (u64, u64)>() }
         windows: [], programs: [], order: [], stale: false, check_at: 0, front_at: 0, pressed: mac.EMPTY, ready: false, openings: 0
         settings, style: Style { shape: core.shape(core.Settings.new(), false, [0.0; 6]), spot: "center", font: "", weight: 0.23 }, menu: Menu { item: mac.NIL, ears: mac.NIL, entries: [] }, player: .None
-        bundles: Map.new<i32, str>(), hidden: [], live: false, look_at: 0, prefs: no_prefs(), spotify: 0, spotify_says: "", stats: no_stats(), access: no_access(), pour_at: 0
+        bundles: Map.new<i32, str>(), hidden: [], live: false, look_at: 0, prefs: no_prefs(), spotify: 0, spotify_says: "", stats: no_stats(), access: no_access(), pour_at: 0, desks: [], new_desks: [], desk_worker: 0
     }
     measure(mut a, true)
     a.stats.next = 0
     build_panels(mut a)
     a.worker = start_worker(Own.worker_thread().raw(), mail)
     // The panels of the test need no menu.
-    if a.options.marks < 0 && a.options.made_up == 0 { a.menu = new_menu(mail) }
+    if a.options.marks < 0 && a.options.made_up == 0 { a.menu = new_menu(mail); a.desk_worker = start_worker(Own.desks_thread().raw(), mail) }
     hear(mail, a.worker)
     if a.settings.is("connected", "yes") { go_on_with_spotify(mut a) }
     a
@@ -155,8 +157,16 @@ priv fn listed(mut a: App) -> Vec<core.Row> {
     a.hidden.clear()
     // Made-up apps are in nobody's list.
     if a.options.made_up == 0 { for p in a.book.programs { if a.settings.hides(a.bundles.lookup(p.pid) ?? "") { a.hidden.push(p.pid) } } }
-    a.book.listed(a.settings.is("view", "icons"), a.settings.is("empty", "yes"), a.hidden)
+    let out = a.book.listed(a.settings.is("view", "icons"), a.settings.is("empty", "yes"), a.hidden)
+    name_desks(a, mut out)
+    out
 }
+priv fn name_desks(a: App, mut rows: Vec<core.Row>) {
+    let on = a.settings.is("desks", "yes")
+    for r in mut rows { r.desk = ""; if on { for d in a.desks { if d.0 == r.window { r.desk = d.1.clone() } } } }
+}
+/// Asks the tiling manager again. Most of them tell nobody when a window moves.
+priv fn look_at_desks(a: App) needs { mac.Mac, std.Unsafe } { if a.desk_worker != 0 && a.settings.is("desks", "yes") { let _ = mac.post(a.desk_worker, note(LOOK_AT_DESKS, 0, 0)) } }
 priv fn style_of(a: App) -> Style needs { mac.Mac, std.Unsafe } {
     let s = a.settings
     Style { shape: core.shape(s, s.is("music", "yes") && a.player is .Some(_), widths(s, a.stats)), spot: s.of("position"), font: s.of("font"), weight: if s.is("weight", "bold") { 0.4 } else if s.is("weight", "semibold") { 0.3 } else if s.is("weight", "regular") { 0.0 } else { 0.23 } }
@@ -322,9 +332,19 @@ priv fn hear_note(mut a: App, n: mac.Note) -> bool needs { mac.Mac, Own, std.Uns
         return true
     }
     if n.kind == FOCUS {
+        look_at_desks(a)
         if a.book.focused(pid, n.b.to_u32(), n.c) { return true }
         a.front_at = mac.now() + core.SETTLE
         return false
+    }
+    if n.kind == DESK { a.new_desks.push((n.a.to_u32(), text_and_release(n.b))); return false }
+    if n.kind == DESKS {
+        let now = std.mem.take(mut a.new_desks)
+        if now == a.desks { return false }
+        a.desks = move now
+        // The rows stay where they are. Only what they say changes, also in the open panel.
+        if a.shown { let rows = std.mem.take(mut a.rows); name_desks(a, mut rows); a.rows = move rows; let _ = fill(mut a.panels[a.on], a.rows, a.panels[a.on].first, a.store, a.style) }
+        return true
     }
     if n.kind == ORDER { a.order.push(n.a.to_u32()); return false }
     if n.kind == ICON {
@@ -500,6 +520,7 @@ priv fn show(mut a: App) needs { mac.Mac, Own, std.Unsafe } {
     pour(mut a.panels[a.on], a.dark, a.settings)
     if a.spotify != 0 && a.settings.is("connected", "yes") { let _ = mac.post(a.spotify, note(SPOTIFY_LOOK, 0, 0)) }
     want_pictures(mut a, 10_000_000_000)
+    look_at_desks(a)
 }
 
 priv fn close(mut a: App) needs { mac.Mac, std.Unsafe } {

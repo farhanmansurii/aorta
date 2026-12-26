@@ -564,6 +564,17 @@ pub shareable extern service Mac {
     @objc("pathForResource:ofType:") fn resource(b: Obj, name: Obj, kind: Option<Obj>) -> Option<Obj> // -NSBundle
     @objc_class("NSTask") fn task_class() -> Obj
     @objc("setExecutableURL:") fn set_program(t: Obj, u: Obj) // -NSTask
+    @objc("setStandardOutput:") fn set_said(t: Obj, pipe: Obj) // -NSTask
+    @objc("setStandardError:") fn set_errors(t: Obj, to: Obj) // -NSTask
+    @objc_class("NSFileManager") fn files_class() -> Obj
+    @objc("defaultManager") fn files(cls: Obj) -> Obj // +NSFileManager
+    @objc("isExecutableFileAtPath:") fn may_run(f: Obj, path: Obj) -> bool // -NSFileManager
+    @objc_class("NSPipe") fn pipe_class() -> Obj
+    @objc("pipe") fn pipe(cls: Obj) -> Obj // +NSPipe
+    @objc("fileHandleForReading") fn reads(p: Obj) -> Obj // -NSPipe
+    @objc_class("NSFileHandle") fn handle_class() -> Obj
+    @objc("fileHandleWithNullDevice") fn nowhere(cls: Obj) -> Obj // +NSFileHandle
+    @objc("readDataToEndOfFile") fn read_all(h: Obj) -> Option<Obj> // -NSFileHandle
     @objc("setArguments:") fn set_words(t: Obj, words: Obj) // -NSTask
     @objc("launchAndReturnError:") fn launch(t: Obj, error: u64) -> bool // -NSTask
     @objc("isRunning") fn is_running(t: Obj) -> bool // -NSTask

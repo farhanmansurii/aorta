@@ -69,8 +69,8 @@ pub fn Book.focused(mut b: Book, pid: i32, id: u32, at: u64) -> bool {
     true
 }
 
-/// One entry of the panel. `window` is 0 for an app without windows.
-pub struct Row { window: u32, pid: i32, name: str, title: str, w: f64, h: f64, place: Place }
+/// One entry of the panel. `window` is 0 for an app without windows, and `desk` is the workspace that a tiling manager gave it.
+pub struct Row { window: u32, pid: i32, name: str, title: str, w: f64, h: f64, place: Place, desk: str }
 
 /// Windows by last use, then the apps without one.
 pub fn Book.rows(b: Book) -> Vec<Row> {
@@ -85,9 +85,9 @@ pub fn Book.rows(b: Book) -> Vec<Row> {
             if o.id == w.id { at = mine.len() }
             mine.push(o.title.clone())
         }
-        out.push(Row { window: w.id, pid: w.pid, name, title: apart(mine, at), w: w.w, h: w.h, place: w.place })
+        out.push(Row { window: w.id, pid: w.pid, name, title: apart(mine, at), w: w.w, h: w.h, place: w.place, desk: "" })
     }
-    for p in b.programs { if !b.knows(p.pid) { out.push(Row { window: 0, pid: p.pid, name: p.name.clone(), title: "", w: 0.0, h: 0.0, place: .Here }) } }
+    for p in b.programs { if !b.knows(p.pid) { out.push(Row { window: 0, pid: p.pid, name: p.name.clone(), title: "", w: 0.0, h: 0.0, place: .Here, desk: "" }) } }
     out
 }
 
@@ -99,7 +99,7 @@ pub fn Book.listed(b: Book, by_app: bool, empty: bool, hidden: Vec<i32>) -> Vec<
     if by_app { for p in b.programs { for r in all { if r.pid == p.pid {
         let n: u64 = 0
         for w in b.windows { if w.pid == p.pid { n += 1 } }
-        out.push(Row { window: r.window, pid: r.pid, name: r.name.clone(), title: if n > 1 { "$n windows" } else { r.title.clone() }, w: r.w, h: r.h, place: r.place })
+        out.push(Row { window: r.window, pid: r.pid, name: r.name.clone(), title: if n > 1 { "$n windows" } else { r.title.clone() }, w: r.w, h: r.h, place: r.place, desk: r.desk.clone() })
         break
     } } } } else { for r in all { out.push(r.clone()) } }
     let left: Vec<Row> = []

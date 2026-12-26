@@ -195,6 +195,25 @@ pub fn pictures_run(w: u64) -> u64 {
     0
 }
 
+/// Which window is on which workspace. A thread of its own, because it waits for another program.
+@c_fn("aorta_desks")
+pub fn desks_run(w: u64) -> u64 {
+    provide { std.Unsafe } { provide { mac.Mac } {
+        mac.be_quiet()
+        let main = mac.peek(w, W_MAIN)
+        let own = mac.peek(w, W_OWN)
+        while true {
+            mac.pooled() {
+                for d in mac.desks() { let _ = mac.post(main, note(DESK, d.0.to_u64(), kept(mac.ns(d.1)))) }
+                let _ = mac.post(main, note(DESKS, 0, 0))
+            }
+            mac.wait_for(own, 3_600_000_000_000)
+            while mac.take(own) is .Some(_) { }
+        }
+    } }
+    0
+}
+
 /// Goes to a window, on a queue of its own: an app that hangs holds up only the next switch.
 @c_fn("aorta_go")
 pub fn go_there(where_: u64) {

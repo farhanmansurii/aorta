@@ -35,7 +35,25 @@ pub fn apart(titles: [str], at: u64) -> str {
 pub fn Row.words(r: Row, card: bool) -> (str, str) {
     if r.window == 0 { return (r.name.clone(), "No windows") }
     let title = if r.title == r.name { "" } else { r.title.clone() }
-    let place = if r.place == .Minimized { "Minimized" } else if r.place == .Elsewhere { "Other Space" } else { "" }
+    let place = if r.place == .Minimized { "Minimized" } else if !r.desk.is_empty() { r.desk.clone() } else if r.place == .Elsewhere { "Other Space" } else { "" }
     let (head, rest) = if card && !title.is_empty() { (title, r.name.clone()) } else { (r.name.clone(), if card { "" } else { title }) }
     if rest.is_empty() { (head, if place.is_empty() { "1 window" } else { place }) } else if place.is_empty() { (head, rest) } else { (head, "$place · $rest") }
+}
+
+/// How a workspace is called. A number alone would tell nothing.
+pub fn desk_name(name: str, number: u64) -> str {
+    let own = name.trim()
+    if own.is_empty() { "Workspace $number" } else if (std.num.parse_u64(own) ?? std.u64.MAX) != std.u64.MAX { "Workspace $own" } else { own }
+}
+
+/// Lines with the number of a window, a tab, and its workspace.
+pub fn desk_lines(text: str) -> Vec<(u32, str)> {
+    let out: Vec<(u32, str)> = []
+    for line in text.lines() {
+        let parts = line.split("\t")
+        if parts.len() != 2 { continue }
+        let id = std.num.parse_u64(parts[0].trim()) ?? 0
+        if id > 0 && id <= 0xffff_ffff { out.push((id.to_u32(), desk_name(parts[1], 0))) }
+    }
+    out
 }

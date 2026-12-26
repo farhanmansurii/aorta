@@ -25,6 +25,8 @@ pub const JUMP: u64 = 23        // a = letter
 pub const CHANGED: u64 = 24     // a = which control of the settings window
 pub const SPOTIFY_IS: u64 = 25  // a = 1 if signed in, b = what went wrong (NSString)
 pub const DISK_IS: u64 = 26     // a = how many bytes are free
+pub const DESK: u64 = 27        // a = id of a window, b = its workspace (NSString)
+pub const DESKS: u64 = 28       // all are told
 // To the thread that talks to Spotify. b = Client ID (NSString) for the first two.
 pub const SIGN_IN: u64 = 50
 pub const SIGNED: u64 = 51
@@ -39,6 +41,9 @@ pub const PROGRAMS_CHANGED: u64 = 33
 pub const LOOK_AT_DISK: u64 = 34
 // To the thread that takes pictures.
 pub const WANTED: u64 = 40      // a = id, b, c = room for it in pixels
+
+// To the thread that asks the tiling manager.
+pub const LOOK_AT_DESKS: u64 = 60
 
 // What `aorta_go` does with a window, in the upper 4 bits.
 pub const TO_CLOSE: u64 = 1

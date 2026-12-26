@@ -8,6 +8,7 @@ extern service Own {
     @c_symbol("aorta_keys") fn keys_thread() -> std.ffi.CFn<fn(u64) -> u64>
     @c_symbol("aorta_worker") fn worker_thread() -> std.ffi.CFn<fn(u64) -> u64>
     @c_symbol("aorta_pictures") fn pictures_thread() -> std.ffi.CFn<fn(u64) -> u64>
+    @c_symbol("aorta_desks") fn desks_thread() -> std.ffi.CFn<fn(u64) -> u64>
     @c_symbol("aorta_go") fn on_go() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("aorta_app_news") fn on_news() -> std.ffi.CFn<fn(mac.Obj, mac.Obj, mac.Obj, u64) -> ()>
     @c_symbol("aorta_chosen") fn on_chosen() -> std.ffi.CFn<fn(mac.Obj, mac.Obj, mac.Obj) -> ()>

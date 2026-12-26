@@ -412,8 +412,13 @@ test "S10.7 the part that differs is readable" {
 }
 
 test "every row has a title and a subtitle" {
-    let r = Row { window: 5, pid: 1, name: "Notes", title: "Plan", w: 8.0, h: 6.0, place: .Here }
+    let r = Row { window: 5, pid: 1, name: "Notes", title: "Plan", w: 8.0, h: 6.0, place: .Here, desk: "" }
     assert r.words(false) == ("Notes", "Plan") && r.words(true) == ("Plan", "Notes")
+    r.desk = "web"
+    assert r.words(false) == ("Notes", "web · Plan") && r.words(true) == ("Plan", "web · Notes")
+    r.place = .Elsewhere
+    assert r.words(true) == ("Plan", "web · Notes")
+    r.desk = ""
     r.place = .Minimized
     assert r.words(false) == ("Notes", "Minimized · Plan") && r.words(true) == ("Plan", "Minimized · Notes")
     // A title that only says the name again tells nothing.
@@ -531,4 +536,9 @@ test "fonts are split by letter, and none is lost" {
     assert by_letter(names, 3) == [(0, 3), (3, 7), (7, 8)]
     assert by_letter(names, 100) == [(0, 8)]
     assert by_letter([], 3) == []
+}
+
+test "workspaces of a tiling manager get a name" {
+    assert desk_lines("812\tcode\n40\t3\nno window\n\n") == [(812u32, "code"), (40, "Workspace 3")]
+    assert desk_name("", 2) == "Workspace 2" && desk_name(" web ", 1) == "web"
 }
