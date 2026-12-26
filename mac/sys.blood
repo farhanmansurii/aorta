@@ -467,6 +467,12 @@ pub shareable extern service Mac {
     @objc("setRepeatCount:") fn set_repeats(m: Obj, n: f32) // -CABasicAnimation
     @objc("setTimingFunction:") fn set_pace(m: Obj, curve: Obj) // -CABasicAnimation
     @objc("addAnimation:forKey:") fn add_motion(l: Obj, m: Obj, key: Obj) // -CALayer
+    @objc("addAnimation:forKey:") fn stack_motion(l: Obj, m: Obj, key: Option<Obj>) // -CALayer
+    @objc("setFillMode:") fn set_before(m: Obj, how: Obj) // -CABasicAnimation
+    @objc("setAdditive:") fn set_added(m: Obj, on: bool) // -CABasicAnimation
+    @objc("functionWithControlPoints::::") fn bent(cls: Obj, x1: f32, y1: f32, x2: f32, y2: f32) -> Obj // +CAMediaTimingFunction
+    @objc_class("CATransition") fn blend_class() -> Obj
+    @objc("animation") fn blending(cls: Obj) -> Obj // +CATransition
 
     // the icon that one drags into System Settings, and the start at login
     @objc_class("NSDraggingItem") fn drag_class() -> Obj
@@ -626,6 +632,7 @@ pub fn at_once(f: () -> ()) needs { Mac } {
 pub fn gliding(seconds: f64, f: () -> ()) needs { Mac } {
     let t = Mac.transaction_class()
     Mac.begin(t)
+    Mac.no_animations(t, false)
     Mac.set_duration(t, seconds)
     Mac.set_timing(t, Mac.curve(Mac.curve_class(), ns("easeOut")))
     f()

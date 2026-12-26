@@ -255,7 +255,7 @@ fn turn(mut a: App) needs { mac.Mac, Own, std.Unsafe } {
     mac.Mac.pool_pop(pool)
 }
 
-fn pour_all(mut a: App) needs { mac.Mac, std.Unsafe } { for p in mut a.panels { pour(mut p, a.settings) }; for p in mut a.prefs.preview { pour(mut p, a.settings) } }
+fn pour_all(mut a: App) needs { mac.Mac, std.Unsafe } { for p in mut a.panels { pour(mut p, a.dark, a.settings) }; for p in mut a.prefs.preview { pour(mut p, a.dark, a.settings) } }
 
 /// Something about apps and windows. True if the list has to be written again.
 priv fn hear_note(mut a: App, n: mac.Note) -> bool needs { mac.Mac, Own, std.Unsafe } {
@@ -438,6 +438,7 @@ priv fn do_it(mut a: App, act: core.Act) needs { mac.Mac, Own, std.Unsafe } {
 priv fn music_button(mut a: App, i: u64) needs { mac.Mac, std.Unsafe } {
     let plays = false
     let linked = a.spotify != 0 && a.settings.is("connected", "yes")
+    if a.shown { mac.give_in(a.panels[a.on].strip.buttons[i]) }
     if a.player is .Some(now) { plays = now.plays }
     else if i != 1 { return }
     // Nothing is known to play. The key of the keyboard would start Apple Music, so a Spotify app comes first.
@@ -496,7 +497,7 @@ priv fn show(mut a: App) needs { mac.Mac, Own, std.Unsafe } {
     }
     // Only now, when the panel is there, new numbers and pictures, and what plays.
     tick(mut a, true)
-    pour(mut a.panels[a.on], a.settings)
+    pour(mut a.panels[a.on], a.dark, a.settings)
     if a.spotify != 0 && a.settings.is("connected", "yes") { let _ = mac.post(a.spotify, note(SPOTIFY_LOOK, 0, 0)) }
     want_pictures(mut a, 10_000_000_000)
 }

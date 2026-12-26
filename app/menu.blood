@@ -12,6 +12,8 @@ struct Menu { item: mac.Obj, ears: mac.Obj, entries: Vec<(str, str)> }
 fn saved_settings() -> core.Settings needs { mac.Mac, std.Unsafe } {
     let s = core.Settings.new()
     let d = mac.Mac.defaults(mac.Mac.defaults_class())
+    // Until the user moves our slider for the glass, it is where that of macOS is.
+    if mac.Mac.saved_text(d, mac.ns("NSGlassTintAmount")) is .Some(v) { let _ = s.set("liquid", "${(mac.Mac.real(v) * 100.0).round().to_u64()}") }
     for one in core.all_settings() { if mac.Mac.saved_text(d, mac.ns(one.key)) is .Some(v) { let _ = s.set(one.key, mac.long_text_of(v)) } }
     s
 }

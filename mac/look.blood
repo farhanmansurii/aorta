@@ -89,9 +89,8 @@ pub fn add_glass(below: Obj, root: Obj, how: str) -> (Obj, Obj) needs { Mac } {
     (back, if glass.raw != 0 { back } else { Mac.layer(back) })
 }
 
-/// How macOS's glass treats what is behind it: how much it blurs it, how far its edge bends it and how wide that edge is, and
-/// how bright the edge shines. The names are Apple's own and not public. If they go, the glass stays as macOS makes it.
-priv fn glass_parts() -> [str; 4] { ["inputBlurRadius", "inputInnerRefractionAmount", "inputInnerRefractionHeight", "inputKeyFillHighlightAmount"] }
+/// How macOS's glass treats what is behind it, in the order of `liquid` in core/settings.blood. The names are Apple's own and not public. If they go, the glass stays as macOS makes it.
+priv fn glass_parts() -> [str; 9] { ["inputBlurRadius", "inputBlurOpacity0", "inputBlurOpacity1", "inputBlurOpacity2", "inputBlurOpacity3", "inputBlurFillBlurRadius", "inputBlurFillNormalOpacity", "inputFaceColorMatrixWhite", "inputFaceColorMatrixBlack"] }
 priv const GLASS: str = "glassBackground"
 
 /// The layer in a view that is the glass, or nil. macOS makes it only when the view is on the screen for the first time.
@@ -101,19 +100,19 @@ priv fn glass_in(l: Obj) -> Obj needs { Mac, std.Unsafe } {
     NIL
 }
 /// What the glass of a view is like now. None if there is none.
-pub fn glass_of(view: Obj) -> Option<[f64; 4]> needs { Mac, std.Unsafe } {
+pub fn glass_of(view: Obj) -> Option<[f64; 9]> needs { Mac, std.Unsafe } {
     let l = glass_in(Mac.layer(view))
     if l.is_nil() { return .None }
-    let out: [f64; 4] = [0.0; 4]
+    let out: [f64; 9] = [0.0; 9]
     let parts = glass_parts()
-    for i in 0..4u64 { let .Some(n) = Mac.value_at(l, ns("filters.$GLASS.${parts[i]}")) else { return .None }; out[i] = Mac.real(n) }
+    for i in 0..9u64 { let .Some(n) = Mac.value_at(l, ns("filters.$GLASS.${parts[i]}")) else { return .None }; out[i] = Mac.real(n) }
     .Some(out)
 }
-pub fn set_glass(view: Obj, to: [f64; 4]) needs { Mac, std.Unsafe } {
+pub fn set_glass(view: Obj, to: [f64; 9]) needs { Mac, std.Unsafe } {
     let l = glass_in(Mac.layer(view))
     if l.is_nil() { return }
     let parts = glass_parts()
-    for i in 0..4u64 { Mac.set_value_at(l, Mac.real_number(Mac.number_class(), to[i]), ns("filters.$GLASS.${parts[i]}")) }
+    for i in 0..9u64 { Mac.set_value_at(l, Mac.real_number(Mac.number_class(), to[i]), ns("filters.$GLASS.${parts[i]}")) }
 }
 
 /// Corners as Apple draws them: the curve begins softly.
@@ -222,3 +221,43 @@ pub fn icon_of(app: Obj, size: u64) -> Obj needs { Mac, std.Unsafe } {
 
 /// Whether the user chose the dark look.
 pub fn is_dark() -> bool needs { Mac, std.Unsafe } { text_of(or_nil(Mac.saved_text(Mac.defaults(Mac.defaults_class()), ns("AppleInterfaceStyle")))) == "Dark" }
+
+/// Starts a motion from its first frame on. Without this, macOS sometimes shows one frame of the end before it begins.
+priv fn begin_motion(l: Obj, m: Obj, key: Option<Obj>) needs { Mac } { Mac.set_before(m, ns("backwards")); Mac.stack_motion(l, m, key) }
+
+/// Moves a layer to a place, and it glides there. Each move is added to those that still run, so with a held Tab the mark never
+/// stops or turns sharply. It is fast at first and slow at the end.
+pub fn glide_to(l: Obj, to: Rect, seconds: f64) needs { Mac } {
+    let was = Mac.frame(l)
+    at_once() { Mac.set_frame(l, to) }
+    let away: [(str, f64); 2] = [("position.x", was.x + was.w / 2.0 - to.x - to.w / 2.0), ("position.y", was.y + was.h / 2.0 - to.y - to.h / 2.0)]
+    for one in away {
+        if one.1 == 0.0 { continue }
+        let m = Mac.motion(Mac.motion_class(), ns(one.0))
+        Mac.set_from(m, Mac.real_number(Mac.number_class(), one.1))
+        Mac.set_to(m, Mac.real_number(Mac.number_class(), 0.0))
+        Mac.set_added(m, true)
+        Mac.set_lasts(m, seconds)
+        Mac.set_pace(m, Mac.bent(Mac.curve_class(), 0.2, 0.9, 0.3, 1.0))
+        begin_motion(l, m, .None)
+    }
+}
+
+/// What a layer shows next comes through what it shows now.
+pub fn blend_in(l: Obj, seconds: f64) needs { Mac } {
+    let m = Mac.blending(Mac.blend_class())
+    Mac.set_lasts(m, seconds)
+    Mac.set_pace(m, Mac.curve(Mac.curve_class(), ns("easeInEaseOut")))
+    begin_motion(l, m, ns("blend").some())
+}
+
+/// A button that was pressed gives in for a moment.
+pub fn give_in(l: Obj) needs { Mac } {
+    let m = Mac.motion(Mac.motion_class(), ns("transform.scale"))
+    Mac.set_from(m, Mac.real_number(Mac.number_class(), 1.0))
+    Mac.set_to(m, Mac.real_number(Mac.number_class(), 0.72))
+    Mac.set_lasts(m, 0.1)
+    Mac.set_back(m, true)
+    Mac.set_pace(m, Mac.curve(Mac.curve_class(), ns("easeOut")))
+    begin_motion(l, m, ns("press").some())
+}

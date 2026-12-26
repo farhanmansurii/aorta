@@ -653,9 +653,10 @@ priv fn set_number_of(mut a: App, i: u64, n: u64) needs { mac.Mac, Own, std.Unsa
     from_window(mut a, c.key, "$n")
 }
 
-/// Gives everything back if the window was closed.
+/// Gives everything back if the window was closed. macOS makes new glass when the window comes to the front or leaves it.
 fn follow_window(mut a: App) needs { mac.Mac, std.Unsafe } {
     if a.prefs.is_open() && !mac.Mac.is_visible(a.prefs.window) && !mac.Mac.is_small(a.prefs.window) { close_prefs(mut a) }
+    for p in mut a.prefs.preview { pour(mut p, a.dark, a.settings) }
 }
 
 /// Mouse and keys of the window that macOS must not have. A slider of macOS keeps the whole program waiting while it is

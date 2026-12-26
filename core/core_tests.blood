@@ -340,7 +340,8 @@ test "the mark glides only to a cell that touches" {
     let l = layout(12, 380.0, 1152.0, plain())
     assert l.cols == 4 && l.lines == 3
     assert l.beside(0, 1) && l.beside(2, 1) && l.beside(1, 5) && l.beside(9, 5)
-    assert !l.beside(3, 4) && !l.beside(3, 0) && !l.beside(0, 11) && !l.beside(2, 2)
+    assert l.beside(3, 0)
+    assert !l.beside(3, 4) && !l.beside(0, 11) && !l.beside(2, 2)
 }
 
 test "one row for each app, which goes to its last window" {
@@ -495,10 +496,32 @@ test "the permission has the name of this macOS, and the helper stays on the scr
     assert low.1 + 92.0 < 1140.0
 }
 
-test "the glass is that of macOS in the middle, and only gets stronger" {
-    let own: [f64; 4] = [10.0, -21.6, 9.6, 0.4]
-    assert liquid(own, 50.0) == own
-    let last = liquid(own, 0.0)
-    assert last[0] == 0.0 && last[1] == 0.0
-    for i in 1..101u64 { let now = liquid(own, i.to_f64()); assert now[0] > last[0] && now[1] < last[1] && now[2] > last[2] && now[3] > last[3]; last = now }
+test "words stay clear of the round corners, and all corners fit" {
+    for view in ["icons", "windows", "list"] { for corners in 0..81u64 { for n in 1..12u64 {
+        let s = Settings.new()
+        assert s.set("view", view) && s.set("corners", "$corners")
+        let l = layout(n, 1728.0, 1117.0, shape(s, true, [30.0; 6]))
+        assert l.bar.round <= l.shape.round && l.mark(0).1 <= std.num.max(l.shape.round, 34.0)
+        if view != "icons" { assert l.mark(0).1 <= l.shape.round; continue }
+        for slot in [0u64, l.cols - 1] {
+            let (b, lower) = l.said_at(slot)
+            let r = l.shape.round
+            let up = l.h - b.y - b.h + l.shape.rest * 0.1
+            let mid = b.x + b.w / 2.0
+            let x = r - std.num.min(mid - lower / 2.0, l.w - mid - lower / 2.0)
+            let y = r - up
+            // The outer end of the lower line lies in the round corner, and not at its edge.
+            if lower > 20.0 && x > 0.0 && y > 0.0 { assert (x * x + y * y).sqrt() <= r - 5.0 || y > r - 6.0 }
+        }
+    } } }
+}
+
+test "the glass goes from clear to tinted as in macOS, and keeps words readable" {
+    let own: [f64; 9] = [10.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.92, 0.05]
+    assert liquid(own, 0.0, true) == [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.92, 0.05]
+    assert liquid(own, 50.0, true) == [1.5, 1.0, 0.5, 0.5, 1.0, 0.0, 0.0, 0.92, 0.05]
+    let most = liquid(own, 100.0, true)
+    assert most[5] == 8.0 && most[6] == 1.0 && most[7] < 0.61 && most[8] == 0.05
+    let light = liquid(own, 100.0, false)
+    assert light[7] == 0.92 && light[8] > 0.59
 }

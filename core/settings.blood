@@ -38,7 +38,7 @@ pub fn sections(page: str, s: Settings) -> Vec<Section> {
     if page == "General" { return [] }
     if page == "Switcher" {
         let back: Vec<str> = ["background"]
-        if s.is("background", "clear") || s.is("background", "blur") || s.is("background", "color") { back.push("color"); back.push("opacity") } else { back.push("liquid") }
+        if s.is("background", "clear") || s.is("background", "blur") || s.is("background", "color") { back.push("color"); back.push("opacity") } else if s.is("background", "glass") { back.push("liquid") }
         return [section("View", ["view"], true), section("Background", back, true), section("Position on the Screen", ["position"], true), section("", ["highlight"], false)]
     }
     if page == "Size & Text" {
@@ -94,7 +94,7 @@ pub fn all_settings() -> Vec<Setting> {
         choice("Switcher", "position", "Position", "", "center", [("center", "Center"), ("top", "Top"), ("bottom", "Bottom"), ("left", "Left"), ("right", "Right")])
         choice("Switcher", "background", "Background", "", "glass", [("glass", "macOS"), ("frosted", "Frosted"), ("clear", "Clear"), ("blur", "Blur"), ("color", "Color")])
         other("Switcher", "color", "Color", "", .Color)
-        number("Switcher", "liquid", "Glass Strength", "50% is exactly the glass of macOS.", "50", 0, 100)
+        number("Switcher", "liquid", "Liquid Glass", "More is easier to read.", "50", 0, 100)
         number("Switcher", "opacity", "Strength of the Color", "", "55", 0, 100)
         choice("Switcher", "highlight", "Mark on the Chosen App", "", "auto", [("auto", "Like macOS"), ("accent", "Accent Color")])
         choice("Size & Text", "size", "Overall Size", "", "medium", [("small", "S"), ("medium", "M"), ("large", "L")])
@@ -211,10 +211,16 @@ pub fn wants_light(color: u32) -> bool {
     r * 299 + g * 587 + b * 114 < 140_000
 }
 
-/// What the glass is like at a strength from 0 to 100: how much it blurs, how far and how wide its edge bends, and how it shines.
-/// `own` is what macOS makes of it, and 50 is exactly that. Less is thinner and clearer, more is thicker and hides more.
-pub fn liquid(own: [f64; 4], strength: f64) -> [f64; 4] {
-    let t = std.num.min(strength / 50.0, 1.0)
+/// What the glass is like at a strength from 0 to 100: its blur, how much of it shows in four places, the blur and the strength
+/// of what fills it, and the brightest and the darkest that a thing behind it can look. `own` is what macOS makes of it.
+///
+/// The first seven are what macOS itself does on its slider for Liquid Glass. That still leaves a white page behind white words
+/// so bright that they are hard to read, so from the middle on what is behind also gets darker, or lighter behind dark words.
+pub fn liquid(own: [f64; 9], strength: f64, dark: bool) -> [f64; 9] {
+    let low = std.num.min(strength / 50.0, 1.0)
     let up = std.num.max(strength / 50.0 - 1.0, 0.0)
-    [own[0] * t + 24.0 * up, own[1] * t * (1.0 + 1.6 * up), own[2] * (0.4 + 0.6 * t) * (1.0 + 1.5 * up), own[3] * (0.5 + 0.5 * t) * (1.0 + up)]
+    let on: f64 = if strength > 0.0 { 1.0 } else { 0.0 }
+    let white = if dark { own[7] + (0.6 - own[7]) * up } else { own[7] }
+    let black = if dark { own[8] } else { own[8] + (0.6 - own[8]) * up }
+    [1.5 * low, on, on * 0.5, on * 0.5, on, if up > 0.0 { 8.0 } else { 0.0 }, up, white, black]
 }

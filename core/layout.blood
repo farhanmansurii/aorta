@@ -22,6 +22,9 @@ pub const LARGEST: f64 = 128.0
 const MARGIN: f64 = 48.0
 /// Between the two panes.
 const APART: f64 = 12.0
+/// Between words and the round corners of the glass, and its straight sides.
+const CLEAR: f64 = 6.0
+const SIDE: f64 = 12.0
 /// Many icons get smaller, as in macOS's switcher, but no smaller than this. Then they take another line.
 const SMALLEST: f64 = 64.0
 
@@ -92,6 +95,8 @@ pub fn layout(count: u64, screen_w: f64, screen_h: f64, asked: Shape) -> Layout 
     let h = lines.to_f64() * (s.cell_h + s.gap) - s.gap + around
     s.round = std.num.min(s.round, (std.num.min(w, h) / 2.0).floor())
     let b = bar(s, w, screen_w * 0.9)
+    // The lower pane is as round as the upper one, as far as it can be.
+    b.round = std.num.min(b.round, s.round)
     let all_w = std.num.max(w, b.w)
     b.x = ((all_w - b.w) / 2.0).floor()
     b.y = h + APART
@@ -121,25 +126,37 @@ pub fn Layout.cell(l: Layout, slot: u64) -> Box {
 /// The mark of the chosen slot, and its radius. Around an icon it is a plate, a little larger than what one sees of the icon.
 pub fn Layout.mark(l: Layout, slot: u64) -> (Box, f64) {
     let c = l.cell(slot)
-    if l.shape.list || l.shape.cards { return (c, std.num.max(l.shape.round - l.shape.edge, 6.0)) }
+    if l.shape.list || l.shape.cards { return (c, std.num.min(std.num.max(l.shape.round - l.shape.edge, 6.0), l.shape.round)) }
     let side = (l.shape.icon * 0.9375).round()
     (Box { x: c.x + (c.w - side) / 2.0, y: c.y + (l.shape.inset / 2.0).floor() + (l.shape.icon - side) / 2.0, w: side, h: side }, l.shape.icon * 0.2656)
 }
 
-/// The room for words that only the chosen app has: wider than its icon, but not into the corners of the pane.
-pub fn Layout.said_at(l: Layout, slot: u64) -> Box {
+/// The room for the words under an icon, and how much of its width the lower line may take. Words that only the chosen app has
+/// can be wider than its icon. The corners of the pane take more from a line the lower it is.
+pub fn Layout.said_at(l: Layout, slot: u64) -> (Box, f64) {
+    let s = l.shape
     let c = l.cell(slot)
     let mid = c.x + c.w / 2.0
-    let half = std.num.min(std.num.min(l.shape.cell_w * 1.25, mid - l.shape.round * 0.45), l.w - mid - l.shape.round * 0.45).floor()
-    Box { x: mid - half, y: c.y + c.h - l.shape.text, w: 2.0 * half, h: l.shape.text }
+    let side = std.num.min(mid, l.w - mid)
+    let most = if s.once { s.cell_w * 1.25 } else { s.cell_w / 2.0 - 3.0 }
+    // The letters of a line begin about a tenth of their size over the end of its room.
+    let under = l.h - c.y - c.h
+    let upper = std.num.max(std.num.min(most, side - clear_of(s.round, under + s.rest * 1.3 + s.title * 0.1)).floor(), 10.0)
+    let lower = std.num.max(std.num.min(upper, side - clear_of(s.round, under + s.rest * 0.1)).floor(), 10.0)
+    (Box { x: mid - upper, y: c.y + c.h - s.text, w: 2.0 * upper, h: s.text }, 2.0 * lower)
 }
 
-/// Whether two slots touch: next to each other, or one above the other.
-pub fn Layout.beside(l: Layout, a: u64, b: u64) -> bool {
-    let low = std.num.min(a, b)
-    let high = std.num.max(a, b)
-    high - low == l.cols || (high - low == 1 && low / l.cols == high / l.cols)
+/// How far from the side of a pane with round corners something has to begin, `up` over its lower end, to stay clear of the edge.
+priv fn clear_of(round: f64, up: f64) -> f64 {
+    let near = std.num.max(round - CLEAR, 0.0)
+    let down = round - up
+    if down <= 0.0 { return SIDE }
+    if down >= near { return std.num.max(round, SIDE) }
+    std.num.max(round - (near * near - down * down).sqrt(), SIDE)
 }
+
+/// Whether the mark glides from one slot to another: in the same line, also from its end to its beginning, or one line up or down.
+pub fn Layout.beside(l: Layout, a: u64, b: u64) -> bool { a != b && a / l.cols == b / l.cols || std.num.max(a, b) - std.num.min(a, b) == l.cols }
 
 /// The slot under a place, counted from the corner of both panes. The gap after a cell counts as the cell, so that the pointer never falls between two.
 pub fn Layout.slot_at(l: Layout, x: f64, y: f64) -> Option<u64> {

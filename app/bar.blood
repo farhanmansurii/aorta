@@ -66,7 +66,7 @@ fn measure(mut a: App, first: bool) needs { mac.Mac, std.Unsafe } {
 /// Looks, and shows what it found.
 fn tick(mut a: App, first: bool) needs { mac.Mac, std.Unsafe } {
     measure(mut a, first)
-    mac.at_once() { for p in mut a.panels { fill_numbers(mut p, a.stats.said); if a.player is .Some(now) { fill_time(mut p, now) } }; for p in mut a.prefs.preview { fill_numbers(mut p, a.stats.said) } }
+    mac.at_once() { for p in mut a.panels { fill_numbers(mut p, a.stats.said); if a.player is .Some(now) { fill_time(mut p, now, !first) } }; for p in mut a.prefs.preview { fill_numbers(mut p, a.stats.said) } }
     mac.Mac.flush(mac.Mac.transaction_class())
 }
 
@@ -89,8 +89,6 @@ fn new_strip(ground: mac.Obj, ink: u32) -> Strip needs { mac.Mac } {
     paint(s.track, ink, 0.2)
     paint(s.done, ink, 0.9)
     for l in [s.track, s.done] { mac.Mac.set_radius(l, 2.0) }
-    // Its corners run along those of the pane.
-    mac.Mac.set_radius(s.cover, 16.0)
     mac.soften(s.cover)
     mac.Mac.set_clips(s.cover, true)
     for _ in 0..3 { s.buttons.push(mac.new_layer(ground)) }
@@ -127,6 +125,12 @@ fn fill_strip(mut p: Panel, player: Option<Player>, icon: u64, said: Vec<Said>, 
 priv fn fill_player(mut p: Panel, now: Player, icon: u64, style: Style) needs { mac.Mac, std.Unsafe } {
     let b = p.layout.bar
     mac.Mac.set_frame(p.strip.cover, mac.Rect { x: 16.0, y: 16.0, w: core.COVER, h: core.COVER })
+    // Its corners run along those of the pane.
+    mac.Mac.set_radius(p.strip.cover, std.num.max(b.round - 16.0, 4.0))
+    // Another song comes through the last one: cover, words and line together.
+    let says = "${b.words_w} ${style.font} ${now.title}\n${now.artist}"
+    let other = p.strip.says != says && !p.strip.says.is_empty()
+    if other { for l in [p.strip.cover, p.strip.words, p.strip.times[0], p.strip.times[1]] { mac.blend_in(l, SONG) } }
     // An icon has its own edge already.
     if now.cover != 0 { edge(p.strip.cover, p.ink, 0.14) } else { mac.Mac.set_border_width(p.strip.cover, 0.0) }
     if icon == 0 && p.strip.badge != 1 {
@@ -149,7 +153,6 @@ priv fn fill_player(mut p: Panel, now: Player, icon: u64, style: Style) needs { 
     if icon != 0 && p.strip.badge != icon { mac.Mac.set_contents(p.strip.cover, mac.obj(icon).some()); p.strip.badge = icon }
     let w = b.words_w
     mac.Mac.set_frame(p.strip.words, mac.Rect { x: b.words_x, y: 16.0, w, h: 36.0 })
-    let says = "$w ${style.font} ${now.title}\n${now.artist}"
     if p.strip.says != says {
         let k = p.scale
         let strong = mac.color(p.ink, 1.0)
@@ -171,13 +174,17 @@ priv fn fill_player(mut p: Panel, now: Player, icon: u64, style: Style) needs { 
         // The middle of a triangle looks as if it were too far left.
         put_symbol(p.strip.buttons[i], name, if i == 1 { 20.0 } else { 15.0 }, 0.23, p.scale, ink, core.Box { x: c.x + (if i == 1 && !now.plays { 0.5 } else { 0.0 }), y: c.y, w: c.w, h: c.h })
         mac.Mac.release(ink)
+        if i == 1 && p.strip.plays is .Some(_) { mac.blend_in(p.strip.buttons[i], 0.15) }
     }
     p.strip.plays = .Some(now.plays)
-    fill_time(mut p, now)
+    fill_time(mut p, now, other)
 }
 
-/// How far the song is: a line, and under its ends the time that went and the time that is left.
-priv fn fill_time(mut p: Panel, now: Player) needs { mac.Mac, std.Unsafe } {
+/// How long another song takes to come.
+priv const SONG: f64 = 0.24
+
+/// How far the song is: a line, which glides if wanted, and under its ends the time that went and the time that is left.
+priv fn fill_time(mut p: Panel, now: Player, glide: bool) needs { mac.Mac, std.Unsafe } {
     let b = p.layout.bar
     if !p.layout.shape.player { return }
     let known = now.length > 0
@@ -186,7 +193,8 @@ priv fn fill_time(mut p: Panel, now: Player) needs { mac.Mac, std.Unsafe } {
     let texts: [str; 2] = if known { [core.time_text(reached), "-${core.time_text(now.length - reached)}"] } else { ["", ""] }
     let line = mac.Rect { x: b.words_x, y: 60.0, w: b.time_w, h: 4.0 }
     mac.Mac.set_frame(p.strip.track, line)
-    mac.Mac.set_frame(p.strip.done, mac.Rect { x: line.x, y: line.y, w: (b.time_w * part * p.scale).round() / p.scale, h: 4.0 })
+    let done = mac.Rect { x: line.x, y: line.y, w: (b.time_w * part * p.scale).round() / p.scale, h: 4.0 }
+    if glide { mac.gliding(SONG) { mac.Mac.set_frame(p.strip.done, done) } } else { mac.Mac.set_frame(p.strip.done, done) }
     let k = p.scale
     for i in 0..2u64 {
         let font = mac.Mac.number_font(mac.Mac.font_class(), 10.0, 0.23)
