@@ -4,6 +4,7 @@ namespace aorta
 
 priv const WIDE: f64 = 765.0
 priv const HIGH: f64 = 680.0
+priv const GOOD_FONTS: [str; 12] = ["Avenir Next", "Charter", "Futura", "Geist", "Georgia", "Gill Sans", "Helvetica Neue", "Inter", "JetBrains Mono", "Menlo", "Optima", "Verdana"]
 priv const SIDE: f64 = 215.0
 priv const PAD: f64 = 20.0
 priv const ROW: f64 = 44.0
@@ -27,6 +28,7 @@ priv const ALLOW_SIGHT: i64 = 2005
 priv const LOGIN: i64 = 2006
 priv const PICK: i64 = 2100
 priv const APP: i64 = 3000
+priv const FONT: i64 = 100_000
 
 struct Control { key: str, kind: core.Kind, view: mac.Obj, says: mac.Obj, low: u64, high: u64 }
 
@@ -558,8 +560,11 @@ priv fn control(mut a: App, on: mac.Obj, s: core.Setting, right: f64, mid: f64) 
             mac.Mac.add_title(view, mac.ns("System"))
             mac.Mac.add_title(view, mac.ns("System Mono"))
             let all = mac.Mac.families(mac.Mac.fonts(mac.Mac.fonts_class()))
-            for i in 0..mac.Mac.count(all) { let name = mac.text_of(mac.Mac.at(all, i)); if name.starts_with(".") { continue }; mac.Mac.add_title(view, mac.ns(name)); a.prefs.fonts.push(name) }
-            for i in 0..a.prefs.fonts.len() { if s.kind == .Font && a.settings.is(s.key, a.prefs.fonts[i]) { chosen = i.to_i64() } }
+            let own = a.settings.of(s.key)
+            // A Mac has hundreds, so only some that read well, and the chosen one. The rest are in menus of their own.
+            for i in 0..mac.Mac.count(all) { let name = mac.text_of(mac.Mac.at(all, i)); if !GOOD_FONTS.any({ one => one == name }) && name != own { continue }; mac.Mac.add_title(view, mac.ns(name)); a.prefs.fonts.push(name) }
+            for i in 0..a.prefs.fonts.len() { if a.settings.is(s.key, a.prefs.fonts[i]) { chosen = i.to_i64() } }
+            other_fonts(mut a, submenu(mac.Mac.menu_in(view), "Other"), all)
         } else {
             for i in 0..s.values.len() { mac.Mac.add_title(view, mac.ns(s.values[i].1)); if a.settings.is(s.key, s.values[i].0) { chosen = i.to_i64() } }
         }
@@ -600,9 +605,34 @@ priv fn control(mut a: App, on: mac.Obj, s: core.Setting, right: f64, mid: f64) 
     a.prefs.controls.push(Control { key: s.key.clone(), kind: s.kind, view, says, low: s.low, high: s.high })
 }
 
+priv fn letter_of(name: str) -> str { if core.first_letter(name) is .Some(n) { "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[n..n + 1].clone() } else { name.clone() } }
+
+/// All fonts that the short menu does not have, in menus by their first letters, so that none is higher than the screen.
+priv fn other_fonts(mut a: App, menu: mac.Obj, all: mac.Obj) needs { mac.Mac, std.Unsafe } {
+    let rest: Vec<str> = []
+    for i in 0..mac.Mac.count(all) { let name = mac.text_of(mac.Mac.at(all, i)); if !name.starts_with(".") && !a.prefs.fonts.contains(name) { rest.push(name) } }
+    for g in core.by_letter(rest, 24) {
+        let first = letter_of(rest[g.0])
+        let last = letter_of(rest[g.1 - 1])
+        let sub = submenu(menu, if first == last { "$first" } else { "$first – $last" })
+        for i in g.0..g.1 {
+            let one = mac.Mac.autorelease(mac.Mac.init_item(mac.Mac.alloc(mac.Mac.item_class()), mac.ns(rest[i]), .Some(mac.Mac.sel(c"changed:")), mac.ns("")))
+            mac.Mac.set_target(one, a.menu.ears)
+            mac.Mac.set_tag(one, FONT + a.prefs.fonts.len().to_i64())
+            mac.Mac.add_item(sub, one)
+            a.prefs.fonts.push(rest[i].clone())
+        }
+    }
+}
+
 /// Someone used a control.
 fn control_changed(mut a: App, tag: i64) needs { mac.Mac, Own, std.Unsafe } {
     if !a.prefs.is_open() { return }
+    if tag >= FONT {
+        let i = (tag - FONT).to_u64()
+        if i < a.prefs.fonts.len() { let f = a.prefs.fonts[i].clone(); change_setting(mut a, "font", f) }
+        return
+    }
     if tag >= APP {
         let i = (tag - APP).to_u64()
         if i < a.prefs.apps.len() { let next = a.settings.ticked(a.prefs.apps[i]); from_window(mut a, "apps", next) }

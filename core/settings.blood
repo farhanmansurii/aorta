@@ -224,3 +224,19 @@ pub fn liquid(own: [f64; 9], strength: f64, dark: bool) -> [f64; 9] {
     let black = if dark { own[8] } else { own[8] + (0.6 - own[8]) * up }
     [1.5 * low, on, on * 0.5, on * 0.5, on, if up > 0.0 { 8.0 } else { 0.0 }, up, white, black]
 }
+
+/// Parts of a sorted list, each from one place up to another. Names with the same first letter stay together, and as many
+/// letters as fit go into a part of `most`.
+pub fn by_letter(names: Vec<str>, most: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    let letter: u64 = 0
+    for i in 0..names.len() + 1 {
+        if i > 0 && i < names.len() && first_letter(names[i]) == first_letter(names[i - 1]) { continue }
+        // The letter that ends here does not fit any more.
+        if i - from > most && letter > from { out.push((from, letter)); from = letter }
+        letter = i
+    }
+    if from < names.len() { out.push((from, names.len())) }
+    out
+}

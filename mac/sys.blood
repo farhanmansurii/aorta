@@ -354,6 +354,7 @@ pub shareable extern service Mac {
     @objc("setAccessibilityLabel:") fn set_view_says(v: Obj, text: Obj) // -NSView
     @objc_class("NSPopUpButton") fn popup_class() -> Obj
     @objc("initWithFrame:pullsDown:") fn init_popup(v: Obj, move f: Rect, down: bool) -> Obj // -NSPopUpButton
+    @objc("menu") fn menu_in(v: Obj) -> Obj // -NSPopUpButton
     @objc("addItemWithTitle:") fn add_title(v: Obj, title: Obj) // -NSPopUpButton
     @objc("selectItemAtIndex:") fn choose_item(v: Obj, i: i64) // -NSPopUpButton
     @objc("indexOfSelectedItem") fn chosen_item(v: Obj) -> i64 // -NSPopUpButton

@@ -525,3 +525,10 @@ test "the glass goes from clear to tinted as in macOS, and keeps words readable"
     let light = liquid(own, 100.0, false)
     assert light[7] == 0.92 && light[8] > 0.59
 }
+
+test "fonts are split by letter, and none is lost" {
+    let names: Vec<str> = ["Aa", "Ab", "Ba", "Ca", "Cb", "Cc", "Cd", "Da"]
+    assert by_letter(names, 3) == [(0, 3), (3, 7), (7, 8)]
+    assert by_letter(names, 100) == [(0, 8)]
+    assert by_letter([], 3) == []
+}
