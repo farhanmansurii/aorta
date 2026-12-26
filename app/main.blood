@@ -4,6 +4,7 @@
 ///   --plain              the settings as they come, whatever the user chose. The test uses it
 ///   --away               hidden panels are taken off the screen, instead of staying in front, see-through. Measured slower
 ///   --permissions FILE [--quiet]   asks for the permissions, or with --quiet only looks, writes which are there, and ends
+///   --login on|off FILE  starts Aorta at login or no more, and writes whether that worked
 ///   --fits FILE          holds our messages against the classes of this Mac, and writes what does not fit
 ///   --test FILE          measures everything and writes the results
 ///   --measure BUNDLE FILE [option|command]   measures another switcher in the same way
@@ -17,6 +18,7 @@ pub fn main() -> u8 needs { std.sys.Env } {
     let code: u8 = 0
     provide { std.Unsafe } { provide { mac.Mac, Own } {
         if value_of(args, "--permissions") is .Some(file) { permissions(file, args.contains("--quiet")) }
+        else if value_of(args, "--login") is .Some(how) { let ok = set_at_login(how == "on"); mark(new_file(value_of(args, how) ?? "/dev/null"), if ok { "ok\n" } else { "no\n" }) }
         else if value_of(args, "--fits") is .Some(file) { code = fits(file) }
         else if value_of(args, "--test") is .Some(file) { code = test_all(file) }
         else if value_of(args, "--measure") is .Some(bundle) { code = measure_other(bundle, args) }
@@ -60,6 +62,7 @@ priv fn run(args: Vec<str>) -> u8 needs { mac.Mac, Own, std.Unsafe } {
     let a = start_app(Options { wait: number_of(args, "--wait") * 1_000_000, clear: !args.contains("--away"), made_up: number_of(args, "--rows"), hang: args.contains("--hang"), plain: args.contains("--plain"), marks })
     // Without Accessibility there is no filter, and Cmd+Tab stays macOS's own. We look again every two seconds.
     let told = false
+    let asked = false
     while a.keys == 0 {
         if mac.Mac.trusted(.None) {
             a.keys = start_keys(a.mail)
@@ -68,6 +71,8 @@ priv fn run(args: Vec<str>) -> u8 needs { mac.Mac, Own, std.Unsafe } {
         }
         if a.keys == 0 {
             if !told { say("Aorta can't take Cmd+Tab yet, so macOS's own works as before. $STEPS_HINT"); told = true }
+            // Whoever starts Aorta for the first time sees what it needs. The test can't click.
+            if marks < 0 && a.ready && !asked && !a.menu.ears.is_nil() { asked = true; a.prefs.page = 0; open_prefs(mut a) }
             if a.front_at == 0 { a.front_at = mac.now() + 2_000_000_000 }
             turn(mut a)
             let _ = mac.Mac.alarm(600)

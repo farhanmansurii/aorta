@@ -1,0 +1,158 @@
+/// The permissions and the start at login: what is on, how to turn it on, and the helper with Aorta's icon, which one drags
+/// into the list of System Settings.
+namespace aorta
+
+const NEEDS_KEYS: u64 = 1
+const NEEDS_SIGHT: u64 = 2
+priv const HELP_W: f64 = 430.0
+priv const HELP_H: f64 = 92.0
+/// Where the icon is in the helper, from its lower left corner.
+priv const GRIP: mac.Rect = mac.Rect { x: 18.0, y: 14.0, w: 64.0, h: 64.0 }
+
+/// `what` is the permission that the helper is for, or 0. `seen` is whether System Settings was there already, `until` when
+/// to give up waiting for it. `known` is what was on when we last looked, `look_at` when to look again.
+struct Access { what: u64, panel: mac.Obj, source: mac.Obj, seen: bool, until: u64, known: u64, look_at: u64 }
+fn no_access() -> Access { Access { what: 0, panel: mac.NIL, source: mac.NIL, seen: false, until: 0, known: 0, look_at: 0 } }
+
+fn system_name() -> str needs { mac.Mac, std.Unsafe } { core.right_name(mac.text_of(mac.Mac.system_version(mac.Mac.process(mac.Mac.process_class())))) }
+
+fn at_login() -> bool needs { mac.Mac } { mac.Mac.login_state(mac.Mac.login_item(mac.Mac.login_class())) == 1 }
+/// macOS keeps this itself, under System Settings > General > Login Items. False if it did not do it.
+fn set_at_login(on: bool) -> bool needs { mac.Mac } {
+    let item = mac.Mac.login_item(mac.Mac.login_class())
+    let _ = if on { mac.Mac.login_on(item, 0) } else { mac.Mac.login_off(item, 0) }
+    at_login() == on
+}
+
+/// A bit for each thing that is on.
+priv fn what_is_on() -> u64 needs { mac.Mac } { (if mac.Mac.trusted(.None) { NEEDS_KEYS } else { 0 }) | (if mac.Mac.may_capture() { NEEDS_SIGHT } else { 0 }) | (if at_login() { 4 } else { 0 }) }
+
+/// Opens the right page of System Settings, and the helper beside it.
+fn ask_for(mut a: App, what: u64) needs { mac.Mac, Own, std.Unsafe } {
+    close_helper(mut a)
+    mac.browse("x-apple.systempreferences:com.apple.preference.security?${if what == NEEDS_KEYS { "Privacy_Accessibility" } else { "Privacy_ScreenCapture" }}")
+    a.access.what = what
+    a.access.seen = false
+    a.access.until = mac.now() + 15_000_000_000
+    a.access.look_at = 0
+    a.access.panel = helper(mut a)
+}
+
+fn close_helper(mut a: App) needs { mac.Mac } {
+    a.access.what = 0
+    if a.access.panel.is_nil() { return }
+    mac.Mac.close(a.access.panel)
+    mac.Mac.release(a.access.panel)
+    a.access.panel = mac.NIL
+}
+
+priv fn helper(mut a: App) -> mac.Obj needs { mac.Mac, Own, std.Unsafe } {
+    if a.access.source.is_nil() {
+        let cls = mac.or_nil(mac.Mac.class_pair(mac.Mac.object_class(), c"AortaDrag", 0))
+        let _ = mac.Mac.class_method(cls, mac.Mac.sel(c"draggingSession:sourceOperationMaskForDraggingContext:"), Own.on_drag().raw(), c"Q@:@q")
+        mac.Mac.class_ready(cls)
+        a.access.source = mac.Mac.new(cls)
+    }
+    let whole = mac.Rect { x: 0.0, y: 0.0, w: HELP_W, h: HELP_H }
+    let (panel, _) = mac.new_panel(mac.with_room(whole), 3)
+    let scale = a.panels[a.on].scale
+    mac.set_dark(panel, a.dark)
+    let on = mac.Mac.content_view(panel)
+    let at = mac.ROOM
+    let ground = area(on, mac.Rect { x: at, y: at, w: HELP_W, h: HELP_H }, if a.dark { 0x2a2a2c } else { 0xffffff }, 1.0, 22.0)
+    let g = mac.Mac.layer(ground)
+    mac.soften(g)
+    edge(g, ink_of(a.dark), 0.16)
+    mac.Mac.set_shadow(g, 0.35)
+    mac.Mac.set_shadow_radius(g, 16.0)
+    mac.Mac.set_shadow_offset(g, mac.Point { x: 0.0, y: -6.0 })
+    let accent = mac.Mac.plain_color(mac.Mac.accent(mac.Mac.color_class()))
+    // A ring that breathes around what one has to take.
+    let ring = mac.Mac.layer(area(ground, mac.Rect { x: GRIP.x - 5.0, y: GRIP.y - 5.0, w: GRIP.w + 10.0, h: GRIP.h + 10.0 }, 0, 0.0, 19.0))
+    mac.soften(ring)
+    mac.Mac.set_layer_color(ring, accent)
+    let still = mac.Mac.less_motion(mac.Mac.workspace(mac.Mac.workspace_class()))
+    mac.Mac.set_strength(ring, 0.4)
+    if !still { sway(ring, "opacity", 0.15, 0.6) }
+    if mac.Mac.running_with(mac.Mac.running_class(), mac.Mac.pid()) is .Some(me) {
+        let icon = mac.icon_of(me, (GRIP.w * scale).to_u64())
+        mac.Mac.set_contents(mac.Mac.layer(area(ground, GRIP, 0, 0.0, 0.0)), icon.some())
+        mac.Mac.release(icon)
+    }
+    let _ = label(ground, "Drag Aorta into the list above", mac.Rect { x: 102.0, y: 48.0, w: 260.0, h: 20.0 }, 15.0, 0.3, false)
+    let _ = label(ground, if a.access.what == NEEDS_KEYS { "Then turn on its switch." } else { "Then turn on its switch. macOS restarts Aorta." }, mac.Rect { x: 102.0, y: 28.0, w: 280.0, h: 17.0 }, 12.0, 0.0, true)
+    let arrow = mac.new_layer(mac.Mac.layer(area(ground, mac.Rect { x: HELP_W - 62.0, y: 22.0, w: 44.0, h: 48.0 }, 0, 0.0, 0.0)))
+    put_symbol(arrow, "arrow.up", 26.0, 0.4, scale, accent, core.Box { x: 0.0, y: 0.0, w: 44.0, h: 44.0 })
+    if !still { sway(arrow, "transform.translation.y", -3.0, 5.0) }
+    let away = mac.Mac.layer(area(ground, mac.Rect { x: HELP_W - 22.0, y: HELP_H - 22.0, w: 14.0, h: 14.0 }, 0, 0.0, 0.0))
+    let weak = mac.color(ink_of(a.dark), 0.45)
+    put_symbol(mac.new_layer(away), "xmark", 9.0, 0.3, scale, weak, core.Box { x: 0.0, y: 0.0, w: 14.0, h: 14.0 })
+    mac.Mac.release(weak)
+    panel
+}
+
+/// Goes there and back, for as long as the layer is there.
+priv fn sway(l: mac.Obj, what: str, from: f64, to: f64) needs { mac.Mac } {
+    let m = mac.Mac.motion(mac.Mac.motion_class(), mac.ns(what))
+    let numbers = mac.Mac.number_class()
+    mac.Mac.set_from(m, mac.Mac.real_number(numbers, from))
+    mac.Mac.set_to(m, mac.Mac.real_number(numbers, to))
+    mac.Mac.set_lasts(m, 0.7)
+    mac.Mac.set_back(m, true)
+    mac.Mac.set_repeats(m, 100_000.0)
+    mac.Mac.set_pace(m, mac.Mac.curve(mac.Mac.curve_class(), mac.ns("easeInEaseOut")))
+    mac.Mac.add_motion(l, m, mac.ns(what))
+}
+
+/// Looks what is on now, and keeps the helper beside System Settings. Costs nothing while neither is open.
+fn follow_access(mut a: App, now: u64) needs { mac.Mac, Own, std.Unsafe } {
+    let helps = a.access.what != 0
+    if !helps && !a.prefs.is_open() || now < a.access.look_at { return }
+    a.access.look_at = now + 250_000_000
+    let on = what_is_on()
+    if on != a.access.known { a.access.known = on; if a.prefs.is_open() && !a.prefs.scroll.is_nil() && shows_access(a) { fill_page(mut a) } }
+    if !helps { return }
+    if on & a.access.what != 0 {
+        close_helper(mut a)
+        // Shows that it worked.
+        if a.prefs.is_open() { open_prefs(mut a) }
+        return
+    }
+    let place: Option<mac.Rect> = .None
+    for w in mac.window_server(mac.ON_SCREEN) {
+        if w.layer != 0 || w.frame.w < 400.0 || place is .Some(_) { continue }
+        if mac.Mac.running_with(mac.Mac.running_class(), w.pid) is .Some(app) { if mac.text_of(mac.or_nil(mac.Mac.bundle_of(app))) == "com.apple.systempreferences" { place = .Some(w.frame) } }
+    }
+    let .Some(f) = place else {
+        // The user closed System Settings, or it never came.
+        if a.access.seen || now > a.access.until { close_helper(mut a) }
+        return
+    }
+    let first = !a.access.seen
+    a.access.seen = true
+    // The window server counts from the top of the first screen, windows from its bottom.
+    let high = mac.Mac.frame(mac.Mac.at(mac.Mac.screens(mac.Mac.screen_class()), 0)).h
+    let (x, y) = core.helper_at(core.Box { x: f.x, y: f.y, w: f.w, h: f.h }, HELP_W, HELP_H, high)
+    mac.Mac.set_window_frame(a.access.panel, mac.with_room(mac.Rect { x, y: high - y - HELP_H, w: HELP_W, h: HELP_H }), true)
+    if first { mac.Mac.show(a.access.panel) }
+}
+
+/// The pointer in the helper: takes the icon, or closes it. True if the click was for the helper.
+fn helper_take(mut a: App, e: mac.Obj, kind: u64) -> bool needs { mac.Mac, std.Unsafe } {
+    if a.access.what == 0 || kind != 1 || mac.Mac.window_number(e) != mac.Mac.window_number(a.access.panel) { return false }
+    let m = mac.Mac.event_place(e)
+    let (x, y) = (m.x - mac.ROOM, m.y - mac.ROOM)
+    if x > HELP_W - 30.0 && y > HELP_H - 30.0 { close_helper(mut a); return true }
+    // Anywhere else takes the icon, so nobody has to aim.
+    let path = mac.Mac.bundle_path(mac.Mac.bundle(mac.Mac.bundle_class()))
+    let item = mac.Mac.autorelease(mac.Mac.init_drag(mac.Mac.alloc(mac.Mac.drag_class()), mac.Mac.file_url(mac.Mac.url_class(), path)))
+    mac.Mac.set_drag(item, mac.Rect { x: m.x - GRIP.w / 2.0, y: m.y - GRIP.h / 2.0, w: GRIP.w, h: GRIP.h }, mac.Mac.file_icon(mac.Mac.workspace(mac.Mac.workspace_class()), path))
+    let all = mac.Mac.autorelease(mac.Mac.new(mac.Mac.array_class()))
+    mac.Mac.add(all, item)
+    let _ = mac.Mac.begin_drag(mac.Mac.content_view(a.access.panel), all, e, a.access.source)
+    true
+}
+
+/// System Settings may copy what is dragged, or take it as it is. Nobody may move it.
+@c_fn("aorta_drag")
+pub fn drag_kind(_this: mac.Obj, _cmd: mac.Obj, _session: mac.Obj, _where: i64) -> u64 { 1 | 4 }

@@ -22,6 +22,9 @@ priv const RESET: i64 = 2000
 priv const NO_TINT: i64 = 2001
 priv const SPOTIFY: i64 = 2002
 priv const SEARCH: i64 = 2003
+priv const ALLOW_KEYS: i64 = 2004
+priv const ALLOW_SIGHT: i64 = 2005
+priv const LOGIN: i64 = 2006
 priv const PICK: i64 = 2100
 priv const APP: i64 = 3000
 
@@ -35,7 +38,7 @@ struct Prefs {
     stage: mac.Obj, host: mac.Obj, preview: Vec<Panel>, search: mac.Obj, finding: str, picks: Vec<(str, str)>, drawn: str, high: f64
 }
 
-fn no_prefs() -> Prefs { Prefs { window: mac.NIL, page: 0, marks: [], names: [], scroll: mac.NIL, title: mac.NIL, controls: [], apps: [], fonts: [], held: .None, busy: false, stage: mac.NIL, host: mac.NIL, preview: [], search: mac.NIL, finding: "", picks: [], drawn: "", high: 0.0 } }
+fn no_prefs() -> Prefs { Prefs { window: mac.NIL, page: 1, marks: [], names: [], scroll: mac.NIL, title: mac.NIL, controls: [], apps: [], fonts: [], held: .None, busy: false, stage: mac.NIL, host: mac.NIL, preview: [], search: mac.NIL, finding: "", picks: [], drawn: "", high: 0.0 } }
 fn Prefs.is_open(p: Prefs) -> bool { !p.window.is_nil() }
 
 @c_fn("aorta_changed")
@@ -82,6 +85,7 @@ fn sample(mut a: App) needs { mac.Mac, std.Unsafe } {
         let root = mac.new_layer(mac.Mac.layer(a.prefs.host))
         mac.Mac.set_flipped(root, true)
         a.prefs.preview.push(build_in(a.prefs.host, mac.NIL, root, mac.Rect { x: 0.0, y: 0.0, w: 1600.0, h: 1000.0 }, a.panels[a.on].scale, a.dark, a.settings))
+        a.pour_at = mac.now() + 150_000_000
     }
     let most: u64 = if a.settings.is("view", "icons") { 5 } else if a.settings.is("view", "windows") { 3 } else { 4 }
     let rows: Vec<core.Row> = []
@@ -107,10 +111,10 @@ fn sample(mut a: App) needs { mac.Mac, std.Unsafe } {
 // Colors of the window, for a dark and a light Mac.
 priv fn ground_of(dark: bool) -> u32 { if dark { 0x1f1f1f } else { 0xf9f9f9 } }
 priv fn side_of(dark: bool) -> u32 { if dark { 0x282828 } else { 0xffffff } }
-priv fn ink_of(dark: bool) -> u32 { if dark { 0xffffff } else { 0x000000 } }
+fn ink_of(dark: bool) -> u32 { if dark { 0xffffff } else { 0x000000 } }
 
 /// A view that is only a colored area.
-priv fn area(on: mac.Obj, f: mac.Rect, color: u32, strength: f64, radius: f64) -> mac.Obj needs { mac.Mac } {
+fn area(on: mac.Obj, f: mac.Rect, color: u32, strength: f64, radius: f64) -> mac.Obj needs { mac.Mac } {
     let v = mac.Mac.init_view(mac.Mac.alloc(mac.Mac.view_class()), f)
     mac.Mac.set_wants_layer(v, true)
     paint(mac.Mac.layer(v), color, strength)
@@ -120,7 +124,7 @@ priv fn area(on: mac.Obj, f: mac.Rect, color: u32, strength: f64, radius: f64) -
     v
 }
 
-priv fn label(on: mac.Obj, text: str, f: mac.Rect, size: f64, weight: f64, weak: bool) -> mac.Obj needs { mac.Mac } {
+fn label(on: mac.Obj, text: str, f: mac.Rect, size: f64, weight: f64, weak: bool) -> mac.Obj needs { mac.Mac } {
     let v = mac.Mac.label(mac.Mac.field_class(), mac.ns(text))
     mac.Mac.set_font(v, mac.Mac.font(mac.Mac.font_class(), size, weight))
     let c = mac.Mac.color_class()
@@ -186,7 +190,7 @@ fn fill_window(mut a: App) needs { mac.Mac, std.Unsafe } {
         i += 1
     }
     a.prefs.title = label(whole, "", mac.Rect { x: SIDE + PAD, y: HIGH - 43.0, w: 300.0, h: 22.0 }, 15.0, 0.3, false)
-    a.prefs.stage = area(whole, mac.Rect { x: SIDE + 1.0 + PAD, y: HIGH - HEAD - STAGE_H, w: STAGE_W, h: STAGE_H }, 0x1f4fd0, 1.0, 12.0)
+    a.prefs.stage = area(whole, mac.Rect { x: SIDE + 1.0 + PAD, y: HIGH - HEAD - STAGE_H, w: STAGE_W, h: STAGE_H }, 0x4a5f88, 1.0, 12.0)
     mac.soften(mac.Mac.layer(a.prefs.stage))
     mac.Mac.set_clips(mac.Mac.layer(a.prefs.stage), true)
     wallpaper(a.prefs.stage, STAGE_W, STAGE_H)
@@ -210,14 +214,8 @@ priv fn tile(on: mac.Obj, page: core.Page, dark: bool, scale: f64) needs { mac.M
     let l = mac.Mac.new(mac.Mac.gradient_class())
     let colors = mac.Mac.autorelease(mac.Mac.new(mac.Mac.array_class()))
     // Layers in a window count from the bottom.
-    let shades: Vec<u32> = if look.0 != 0 { [look.1, look.0] } else { [0xa06bff, 0x6a90ff, 0x12b4ff, 0x18d67a, 0xb5cc00, 0xffb300, 0xff7a12, 0xff3b4e, 0xf04fae, 0xa06bff] }
-    for one in shades { let c = mac.color(one, 1.0); mac.Mac.add(colors, c); mac.Mac.release(c) }
+    for one in [look.1, look.0] { let c = mac.color(one, 1.0); mac.Mac.add(colors, c); mac.Mac.release(c) }
     mac.Mac.set_colors(l, colors)
-    if look.0 == 0 {
-        mac.Mac.set_gradient(l, mac.ns("conic"))
-        mac.Mac.set_start(l, mac.Point { x: 0.5, y: 0.5 })
-        mac.Mac.set_end(l, mac.Point { x: 1.0, y: 1.0 })
-    }
     mac.Mac.set_frame(l, mac.Rect { x: 0.0, y: 0.0, w: 20.0, h: 20.0 })
     mac.Mac.set_radius(l, 5.0)
     edge(l, 0xffffff, 0.14)
@@ -229,7 +227,7 @@ priv fn tile(on: mac.Obj, page: core.Page, dark: bool, scale: f64) needs { mac.M
     let ink = mac.color(look.2, 1.0)
     let s = mac.new_layer(on)
     // Where the eye sees the middle of each.
-    let x = if page.symbol == "paintpalette.fill" { 0.0 } else { 0.5 }
+    let x = 0.5
     let up = if page.symbol == "command" { 1.5 } else { 0.5 }
     put_symbol(s, page.symbol, page.size, page.weight, scale, ink, core.Box { x, y: up, w: 20.0, h: 20.0 })
     mac.Mac.release(ink)
@@ -239,7 +237,7 @@ priv fn tile(on: mac.Obj, page: core.Page, dark: bool, scale: f64) needs { mac.M
 priv fn wallpaper(on: mac.Obj, w: f64, h: f64) needs { mac.Mac } {
     let l = mac.Mac.new(mac.Mac.gradient_class())
     let colors = mac.Mac.autorelease(mac.Mac.new(mac.Mac.array_class()))
-    for one in [0x0f2f8fu32, 0x2f6bf0, 0x8a5cf5, 0xf0709a] { let c = mac.color(one, 1.0); mac.Mac.add(colors, c); mac.Mac.release(c) }
+    for one in [0x26324au32, 0x4a5f88, 0x858bab, 0xc9ada8] { let c = mac.color(one, 1.0); mac.Mac.add(colors, c); mac.Mac.release(c) }
     mac.Mac.set_colors(l, colors)
     mac.Mac.set_start(l, mac.Point { x: 0.0, y: 0.0 })
     mac.Mac.set_end(l, mac.Point { x: 1.0, y: 1.0 })
@@ -248,7 +246,7 @@ priv fn wallpaper(on: mac.Obj, w: f64, h: f64) needs { mac.Mac } {
     mac.Mac.release(l)
 }
 
-priv fn number_text(key: str, n: u64) -> str { if key == "opacity" || key == "strength" { "$n%" } else { "$n pt" } }
+priv fn number_text(key: str, n: u64) -> str { if key == "opacity" || key == "liquid" { "$n%" } else { "$n pt" } }
 
 /// The settings after which others come or go.
 priv fn moves_others(key: str) -> bool { let all: Vec<str> = ["view", "background", "color", "titles", "subtitles", "position"]; all.contains(key) }
@@ -279,9 +277,10 @@ fn fill_page(mut a: App) needs { mac.Mac, std.Unsafe } {
         // Apps in the list that don't run now can be taken out too.
         for t in a.settings.apps() { if !named.any({ x => x.0 == t }) { named.push((t.clone(), t.clone(), 0)) } }
     }
-    // Nothing on the page with the apps changes how the switcher looks.
-    mac.Mac.set_hidden(a.prefs.stage, apps_page)
-    let shown = HIGH - HEAD - (if apps_page { 0.0 } else { STAGE_H + 10.0 })
+    // Nothing on these pages changes how the switcher looks.
+    let general = shows_access(a)
+    mac.Mac.set_hidden(a.prefs.stage, apps_page || general)
+    let shown = HIGH - HEAD - (if apps_page || general { 0.0 } else { STAGE_H + 10.0 })
     let w = WIDE - SIDE - 1.0
     mac.Mac.set_frame(a.prefs.scroll, mac.Rect { x: SIDE + 1.0, y: 0.0, w, h: shown })
     let need: f64 = 62.0
@@ -297,7 +296,7 @@ fn fill_page(mut a: App) needs { mac.Mac, std.Unsafe } {
         y = card(mut a, doc, one, y) - 14.0
     }
     if !named.is_empty() { y = app_card(mut a, doc, named, y) - 14.0 }
-    if !finds { push_button(a, doc, "Reset This Page", w - PAD, y - 18.0, RESET) } else if cards[0].keys.is_empty() { let _ = label(doc, "No setting has this name.", mac.Rect { x: PAD + 10.0, y: y - 20.0, w: 300.0, h: 18.0 }, 13.0, 0.0, true) }
+    if general { access_cards(a, doc, y) } else if !finds { push_button(a, doc, "Reset This Page", w - PAD, y - 18.0, RESET) } else if cards[0].keys.is_empty() { let _ = label(doc, "No setting has this name.", mac.Rect { x: PAD + 10.0, y: y - 20.0, w: 300.0, h: 18.0 }, 13.0, 0.0, true) }
     a.prefs.high = h
     mac.Mac.set_page(a.prefs.scroll, doc)
     mac.Mac.scroll_to(doc, mac.Point { x: 0.0, y: std.num.max(h - was - shown, 0.0) })
@@ -305,6 +304,42 @@ fn fill_page(mut a: App) needs { mac.Mac, std.Unsafe } {
 }
 
 priv const HEADING: f64 = 32.0
+
+fn shows_access(a: App) -> bool { a.prefs.finding.is_empty() && core.pages()[a.prefs.page].name == "General" }
+
+/// The page "General": the two permissions, and the start at login.
+priv fn access_cards(a: App, doc: mac.Obj, top: f64) needs { mac.Mac, std.Unsafe } {
+    let keys = mac.Mac.trusted(.None)
+    let ink = ink_of(a.dark)
+    let y = card_of(a, doc, "Permissions", 2, top)
+    line(doc, system_name(), if keys { "Hold ⌘ and press Tab to try it." } else { "Needed. Aorta takes ⌘ Tab with it, and saves no keys." }, y - ROW / 2.0)
+    allowed(a, doc, keys, y - ROW / 2.0, ALLOW_KEYS)
+    hairline(doc, y - ROW, ink)
+    line(doc, "Screen Recording", "Only for the pictures of windows. They never leave this Mac.", y - ROW * 1.5)
+    allowed(a, doc, mac.Mac.may_capture(), y - ROW * 1.5, ALLOW_SIGHT)
+    let z = card_of(a, doc, "Startup", 1, y - 2.0 * ROW - 14.0)
+    line(doc, "Open at Login", "So that ⌘ Tab is Aorta's after each restart.", z - ROW / 2.0)
+    let _ = add_switch(a, doc, at_login(), PAD + STAGE_W - 12.0, z - ROW / 2.0, LOGIN)
+}
+
+/// A heading and an empty card under it. Gives where its first line begins.
+priv fn card_of(a: App, doc: mac.Obj, title: str, lines: u64, top: f64) -> f64 needs { mac.Mac } {
+    let _ = label(doc, title, mac.Rect { x: PAD + 10.0, y: top - HEADING + 7.0, w: 300.0, h: 18.0 }, 13.0, 0.3, false)
+    let high = lines.to_f64() * ROW
+    let frame = area(doc, mac.Rect { x: PAD, y: top - HEADING - high, w: STAGE_W, h: high }, ink_of(a.dark), 0.035, 10.0)
+    edge(mac.Mac.layer(frame), ink_of(a.dark), 0.16)
+    top - HEADING
+}
+
+/// "On" with a green tick, or the button that leads there.
+priv fn allowed(a: App, doc: mac.Obj, on: bool, mid: f64, tag: i64) needs { mac.Mac, std.Unsafe } {
+    let right = PAD + STAGE_W - 12.0
+    if !on { push_button(a, doc, "Allow…", right, mid, tag); return }
+    let _ = label(doc, "On", mac.Rect { x: right - 24.0, y: mid - 9.0, w: 24.0, h: 18.0 }, 13.0, 0.0, true)
+    let green = mac.color(0x34c759, 1.0)
+    put_symbol(mac.new_layer(mac.Mac.layer(area(doc, mac.Rect { x: right - 46.0, y: mid - 9.0, w: 18.0, h: 18.0 }, 0, 0.0, 0.0))), "checkmark.circle.fill", 14.0, 0.0, a.panels[a.on].scale, green, core.Box { x: 0.0, y: 0.0, w: 18.0, h: 18.0 })
+    mac.Mac.release(green)
+}
 priv const KEY_ROW: f64 = 34.0
 
 /// What can be pressed, with keys that look like keys.
@@ -432,7 +467,7 @@ priv fn pictures(mut a: App, doc: mac.Obj, s: core.Setting, top: f64) needs { ma
 
 /// What a value looks like, very small.
 priv fn drawing(a: App, on: mac.Obj, key: str, value: str, w: f64, h: f64) needs { mac.Mac } {
-    let hues: [u32; 5] = [0x5ac8fa, 0x34c759, 0xffb340, 0xff5a5f, 0xbf7bff]
+    let hues: [u32; 5] = [0x7fb2d6, 0x7dbb92, 0xe0b877, 0xd98a86, 0xa996cf]
     if key == "position" {
         let _ = area(on, mac.Rect { x: 0.0, y: h - 5.0, w, h: 5.0 }, 0xffffff, 0.28, 0.0)
         let (pw, ph) = ((w * 0.46).floor(), 14.0f64)
@@ -446,7 +481,7 @@ priv fn drawing(a: App, on: mac.Obj, key: str, value: str, w: f64, h: f64) needs
         // Lines behind it show how clear it is.
         for i in 0u64..7 { let _ = area(on, mac.Rect { x: 6.0, y: 5.0 + i.to_f64() * 10.0, w: w - 12.0, h: 3.0 }, 0xffffff, 0.6, 1.5) }
         let own = core.color_in(a.settings.of("color")) ?? (if a.dark { 0x1e1e1e } else { 0xf5f5f4 })
-        let look: (u32, f64, f64) = if value == "glass" { (0x2a3fae, 0.35, 0.75) } else if value == "frosted" { (0x7f86ee, 0.93, 0.6) } else if value == "clear" { (0xffffff, 0.1, 0.4) } else if value == "blur" { (if a.dark { 0x33384a } else { 0xd9dcec }, 0.95, 0.12) } else { (own, 1.0, 0.12) }
+        let look: (u32, f64, f64) = if value == "glass" { (0x34415e, 0.35, 0.75) } else if value == "frosted" { (0xa2a8bf, 0.93, 0.6) } else if value == "clear" { (0xffffff, 0.1, 0.4) } else if value == "blur" { (if a.dark { 0x33384a } else { 0xd9dcec }, 0.95, 0.12) } else { (own, 1.0, 0.12) }
         let p = area(on, mac.Rect { x: 11.0, y: 15.0, w: w - 22.0, h: h - 30.0 }, look.0, look.1, 13.0)
         mac.soften(mac.Mac.layer(p))
         edge(mac.Mac.layer(p), 0xffffff, look.2)
@@ -583,6 +618,10 @@ fn control_changed(mut a: App, tag: i64) needs { mac.Mac, Own, std.Unsafe } {
         if i < a.prefs.picks.len() { let (key, value) = a.prefs.picks[i].clone(); from_window(mut a, key, value) }
         return
     }
+    if tag == ALLOW_KEYS { ask_for(mut a, NEEDS_KEYS); return }
+    if tag == ALLOW_SIGHT { ask_for(mut a, NEEDS_SIGHT); return }
+    // The page is drawn again, so the switch shows what macOS really did.
+    if tag == LOGIN { let _ = set_at_login(!at_login()); fill_page(mut a); return }
     if tag == SPOTIFY { use_spotify(mut a); fill_page(mut a); return }
     if tag == NO_TINT { change_setting(mut a, "color", ""); return }
     if tag == RESET {

@@ -17,6 +17,8 @@ struct Panel {
     panel: mac.Obj, choice: mac.Obj, cells: Vec<Cell>, strip: Strip
     /// The pane with the cells, and the one under it with the player and the numbers.
     upper: Pane, lower: Pane
+    /// How the glass of both was as macOS made it, and as we left it.
+    own: [[f64; 4]; 2], ours: [Option<[f64; 4]>; 2]
     /// The lower left corner of both panes in the view that holds them. Without a `panel` it is the preview in the settings.
     corner: mac.Point
     /// The screen, counted from the lower left corner of the main one, and its pixels per point.
@@ -60,7 +62,7 @@ fn build_in(view: mac.Obj, panel: mac.Obj, root: mac.Obj, screen: mac.Rect, scal
         mac.add_light(choice)
     } else { paint(choice, ink, 0.1) }
     let strip = new_strip(lower.ground, ink)
-    let p = Panel { panel, upper, lower, corner: mac.Point { x: mac.ROOM, y: mac.ROOM }, choice, cells: [], strip, screen, scale, frame: screen, layout: core.layout(1, screen.w, screen.h, core.shape(s, false, [0.0; 6])), first: 0, ink, chosen: 0 }
+    let p = Panel { panel, upper, lower, own: [[0.0; 4]; 2], ours: [.None; 2], corner: mac.Point { x: mac.ROOM, y: mac.ROOM }, choice, cells: [], strip, screen, scale, frame: screen, layout: core.layout(1, screen.w, screen.h, core.shape(s, false, [0.0; 6])), first: 0, ink, chosen: 0 }
     dress(p, dark, s)
     p
 }
@@ -96,9 +98,25 @@ priv fn ground_color(dark: bool, s: core.Settings) -> (u32, bool) {
     if own is .Some(c) { (c, core.wants_light(c)) } else { (if dark { 0x1e1e1e } else { 0xf5f5f4 }, dark) }
 }
 
+/// Makes the glass as strong as the user wants it. At 50 it is left alone. macOS can set its own values again at any time, so
+/// this looks each time whether what it finds is still ours.
+fn pour(mut p: Panel, s: core.Settings) needs { mac.Mac, std.Unsafe } {
+    let strength = if is_pure(s) { s.points("liquid") } else { 50.0 }
+    if strength == 50.0 && p.ours[0] is .None { return }
+    let views = [p.upper.view, p.lower.view]
+    for i in 0..2u64 {
+        let .Some(now) = mac.glass_of(views[i]) else { continue }
+        if p.ours[i] != .Some(now) { p.own[i] = now }
+        let to = core.liquid(p.own[i], strength)
+        if to != now { mac.at_once() { mac.set_glass(views[i], to) } }
+        p.ours[i] = .Some(to)
+    }
+}
+
 /// How strong the ground is. It can change without building the panel again.
 fn dress(p: Panel, dark: bool, s: core.Settings) needs { mac.Mac } {
-    let strength = s.points(if is_pure(s) { "strength" } else { "opacity" }) / 100.0
+    // Glass of macOS has nothing of ours on it. How strong it is, `pour` says.
+    let strength = if is_pure(s) { 0.0 } else { s.points("opacity") / 100.0 }
     mac.at_once() { for pane in [p.upper, p.lower] { paint(pane.ground, ground_color(dark, s).0, strength) } }
 }
 
@@ -175,7 +193,9 @@ fn fill(mut p: Panel, rows: Vec<core.Row>, first: u64, store: Store, style: Styl
             // The words, and where they go. Drawn again only if they change.
             let beside = l.shape.list || l.shape.cards
             let tx = if beside { room.x + side + 8.0 } else { cell.x + 3.0 }
-            let place = if l.shape.once { l.said_at(slot) } else { core.Box { x: tx, y: if l.shape.list { cell.y + ((cell.h - l.shape.text) / 2.0).floor() } else { low - l.shape.text }, w: if beside { cell.x + cell.w - l.shape.inset - tx } else { cell.w - 6.0 }, h: l.shape.text } }
+            let exact = if l.shape.once { l.said_at(slot) } else { core.Box { x: tx, y: if l.shape.list { cell.y + ((cell.h - l.shape.text) / 2.0).floor() } else { low - l.shape.text }, w: if beside { cell.x + cell.w - l.shape.inset - tx } else { cell.w - 6.0 }, h: l.shape.text } }
+            let k = p.scale
+            let place = core.Box { x: (exact.x * k).round() / k, y: (exact.y * k).round() / k, w: (exact.w * k).floor() / k, h: (exact.h * k).floor() / k }
             if place.h > 0.0 {
                 mac.Mac.set_frame(p.cells[slot].words, rect(place))
                 let (title, rest) = rows[at].words(l.shape.cards)
@@ -200,9 +220,10 @@ priv fn words(title: str, rest: str, b: core.Box, scale: f64, ink: u32, middle: 
     let color = mac.color(ink, 1.0)
     let weaker = mac.color(ink, 0.68)
     let low = std.num.max((b.h - (big + small) * 1.3) / 2.0, 0.0)
-    let image = mac.drawn((b.w * scale).to_u64(), (b.h * scale).to_u64()) { c =>
-        mac.write_line(c, title, mac.font_of(style.font, big * scale, style.weight), color, 0.0, (low + small * 1.3 + big * 0.3) * scale, b.w * scale, middle)
-        if small > 0.0 { mac.write_line(c, rest, mac.font_of(style.font, small * scale, 0.0), weaker, 0.0, (low + small * 0.33) * scale, b.w * scale, middle) }
+    let image = mac.written(b.w, b.h, scale) { c =>
+        // On whole pixels, or the letters get soft.
+        mac.write_line(c, title, mac.font_of(style.font, big, style.weight), color, 0.0, ((low + small * 1.3 + big * 0.3) * scale).round() / scale, b.w, middle)
+        if small > 0.0 { mac.write_line(c, rest, mac.font_of(style.font, small, 0.0), weaker, 0.0, ((low + small * 0.33) * scale).round() / scale, b.w, middle) }
     }
     mac.Mac.release(color)
     mac.Mac.release(weaker)

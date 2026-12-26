@@ -14,6 +14,7 @@ extern service Own {
     @c_symbol("aorta_spotify") fn spotify_thread() -> std.ffi.CFn<fn(u64) -> u64>
     @c_symbol("aorta_changed") fn on_changed() -> std.ffi.CFn<fn(mac.Obj, mac.Obj, mac.Obj) -> ()>
     @c_symbol("aorta_colored") fn on_colored() -> std.ffi.CFn<fn(mac.Obj, mac.Obj, mac.Obj) -> ()>
+    @c_symbol("aorta_drag") fn on_drag() -> std.ffi.CFn<fn(mac.Obj, mac.Obj, mac.Obj, i64) -> u64>
     @c_symbol("aorta_music") fn on_music() -> std.ffi.CFn<fn(mac.Obj, mac.Obj, mac.Obj) -> ()>
     @c_symbol("aorta_heard") fn on_heard() -> std.ffi.CFn<fn(mac.Obj, mac.Obj, mac.Obj) -> ()>
     @c_symbol("aorta_seen_key") fn on_seen_key() -> std.ffi.CFn<fn(u64, u32, Option<mac.Obj>, u64) -> Option<mac.Obj>>

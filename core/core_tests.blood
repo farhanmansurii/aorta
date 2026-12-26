@@ -485,3 +485,20 @@ test "music keys play and skip, and letting go stays where you are" {
     let held = g.press(45, COMMAND, true, false, false)
     assert held.eat && held.note == .Nothing
 }
+
+test "the permission has the name of this macOS, and the helper stays on the screen" {
+    assert right_name("Version 27.0.1 (Build 26A5)") == "Device Control and Data Access"
+    assert right_name("Version 27.3 (Build 26D1)") == "System & App Protection Override" && right_name("Version 28.0 (Build 1)") == "System & App Protection Override"
+    assert right_name("Version 15.6.1 (Build 24G90)") == "Accessibility" && right_name("") == "Accessibility"
+    assert helper_at(Box { x: 100.0, y: 100.0, w: 820.0, h: 500.0 }, 430.0, 92.0, 1152.0) == (405.0, 610.0)
+    let low = helper_at(Box { x: 100.0, y: 100.0, w: 820.0, h: 1040.0 }, 430.0, 92.0, 1152.0)
+    assert low.1 + 92.0 < 1140.0
+}
+
+test "the glass is that of macOS in the middle, and only gets stronger" {
+    let own: [f64; 4] = [10.0, -21.6, 9.6, 0.4]
+    assert liquid(own, 50.0) == own
+    let last = liquid(own, 0.0)
+    assert last[0] == 0.0 && last[1] == 0.0
+    for i in 1..101u64 { let now = liquid(own, i.to_f64()); assert now[0] > last[0] && now[1] < last[1] && now[2] > last[2] && now[3] > last[3]; last = now }
+}

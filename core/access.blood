@@ -1,0 +1,22 @@
+/// The permission that Aorta needs, by the name that macOS gives it, and where the helper stands that shows how to give it.
+namespace core
+
+/// `version` is what macOS says of itself, like "Version 27.0.1 (Build 26A5)".
+pub fn right_name(version: str) -> str {
+    let numbers: Vec<u64> = []
+    for word in version.split(" ") {
+        if !numbers.is_empty() { break }
+        for part in word.split(".") { let n = std.num.parse_u64(part) ?? std.u64.MAX; if n != std.u64.MAX { numbers.push(n) } }
+    }
+    let major = if numbers.len() > 0 { numbers[0] } else { 0 }
+    let minor = if numbers.len() > 1 { numbers[1] } else { 0 }
+    if major > 27 || major == 27 && minor >= 3 { "System & App Protection Override" } else if major == 27 { "Device Control and Data Access" } else { "Accessibility" }
+}
+
+/// The place of the helper, `w` wide and `h` high: under the list in System Settings, whose window is `s`. If the screen
+/// has no room under it, on its lower end. All counts from the top.
+pub fn helper_at(s: Box, w: f64, h: f64, screen_h: f64) -> (f64, f64) {
+    let side: f64 = 220.0
+    let below = s.y + s.h + 10.0
+    ((s.x + side + (s.w - side - w) / 2.0).floor(), if below + h + 10.0 <= screen_h { below } else { std.num.min(s.y + s.h, screen_h) - h - 14.0 })
+}

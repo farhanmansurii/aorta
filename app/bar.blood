@@ -154,9 +154,9 @@ priv fn fill_player(mut p: Panel, now: Player, icon: u64, style: Style) needs { 
         let k = p.scale
         let strong = mac.color(p.ink, 1.0)
         let weak = mac.color(p.ink, 0.66)
-        hand_over(p.strip.words, mac.drawn((w * k).to_u64(), (36.0 * k).to_u64()) { c =>
-            mac.write_line(c, now.title, mac.font_of(style.font, 13.0 * k, 0.3), strong, 0.0, 21.0 * k, w * k, false)
-            mac.write_line(c, now.artist, mac.font_of(style.font, 12.0 * k, 0.0), weak, 0.0, 5.0 * k, w * k, false)
+        hand_over(p.strip.words, mac.written(w, 36.0, k) { c =>
+            mac.write_line(c, now.title, mac.font_of(style.font, 13.0, 0.3), strong, 0.0, 21.0, w, false)
+            mac.write_line(c, now.artist, mac.font_of(style.font, 12.0, 0.0), weak, 0.0, 5.0, w, false)
         })
         mac.Mac.release(strong)
         mac.Mac.release(weak)
@@ -189,14 +189,14 @@ priv fn fill_time(mut p: Panel, now: Player) needs { mac.Mac, std.Unsafe } {
     mac.Mac.set_frame(p.strip.done, mac.Rect { x: line.x, y: line.y, w: (b.time_w * part * p.scale).round() / p.scale, h: 4.0 })
     let k = p.scale
     for i in 0..2u64 {
-        let font = mac.Mac.number_font(mac.Mac.font_class(), 10.0 * k, 0.23)
+        let font = mac.Mac.number_font(mac.Mac.font_class(), 10.0, 0.23)
         let w = 48.0
         // The later one ends where the line ends.
-        let x = if i == 0 { b.words_x } else { b.words_x + b.time_w - (mac.width_of(texts[1], font) / k).ceil() }
+        let x = if i == 0 { b.words_x } else { b.words_x + b.time_w - mac.width_of(texts[1], font).ceil() }
         mac.Mac.set_frame(p.strip.times[i], mac.Rect { x, y: 67.0, w, h: 14.0 })
         if p.strip.timed[i] == texts[i] { continue }
         let ink = mac.color(p.ink, 0.66)
-        hand_over(p.strip.times[i], if texts[i].is_empty() { mac.NIL } else { mac.drawn((w * k).to_u64(), (14.0 * k).to_u64()) { c => mac.write_line(c, texts[i], font, ink, 0.0, 3.5 * k, w * k, false) } })
+        hand_over(p.strip.times[i], if texts[i].is_empty() { mac.NIL } else { mac.written(w, 14.0, k) { c => mac.write_line(c, texts[i], font, ink, 0.0, (3.5 * k).round() / k, w, false) } })
         mac.Mac.release(ink)
         p.strip.timed[i] = texts[i].clone()
     }
@@ -225,7 +225,7 @@ fn fill_numbers(mut p: Panel, said: Vec<Said>) needs { mac.Mac, std.Unsafe } {
         if p.strip.texts[i] != text {
             let k = p.scale
             let ink = mac.color(color, if !calm { 1.0 } else if one.text == "–" { 0.4 } else { 0.9 })
-            hand_over(p.strip.numbers[i], mac.drawn((at.1.w * k).to_u64(), (at.1.h * k).to_u64()) { c => mac.write_line(c, one.text, mac.Mac.number_font(mac.Mac.font_class(), 12.0 * k, 0.23), ink, 0.0, 3.5 * k, at.1.w * k, false) })
+            hand_over(p.strip.numbers[i], mac.written(at.1.w, at.1.h, k) { c => mac.write_line(c, one.text, number_font(), ink, 0.0, (3.5 * k).round() / k, at.1.w, false) })
             mac.Mac.release(ink)
             p.strip.texts[i] = text
         }

@@ -89,6 +89,33 @@ pub fn add_glass(below: Obj, root: Obj, how: str) -> (Obj, Obj) needs { Mac } {
     (back, if glass.raw != 0 { back } else { Mac.layer(back) })
 }
 
+/// How macOS's glass treats what is behind it: how much it blurs it, how far its edge bends it and how wide that edge is, and
+/// how bright the edge shines. The names are Apple's own and not public. If they go, the glass stays as macOS makes it.
+priv fn glass_parts() -> [str; 4] { ["inputBlurRadius", "inputInnerRefractionAmount", "inputInnerRefractionHeight", "inputKeyFillHighlightAmount"] }
+priv const GLASS: str = "glassBackground"
+
+/// The layer in a view that is the glass, or nil. macOS makes it only when the view is on the screen for the first time.
+priv fn glass_in(l: Obj) -> Obj needs { Mac, std.Unsafe } {
+    if Mac.filters(l) is .Some(all) { for i in 0..Mac.count(all) { if text_of(or_nil(Mac.value_of(Mac.at(all, i), ns("name")))) == GLASS { return l } } }
+    if Mac.sublayers(l) is .Some(all) { for i in 0..Mac.count(all) { let found = glass_in(Mac.at(all, i)); if !found.is_nil() { return found } } }
+    NIL
+}
+/// What the glass of a view is like now. None if there is none.
+pub fn glass_of(view: Obj) -> Option<[f64; 4]> needs { Mac, std.Unsafe } {
+    let l = glass_in(Mac.layer(view))
+    if l.is_nil() { return .None }
+    let out: [f64; 4] = [0.0; 4]
+    let parts = glass_parts()
+    for i in 0..4u64 { let .Some(n) = Mac.value_at(l, ns("filters.$GLASS.${parts[i]}")) else { return .None }; out[i] = Mac.real(n) }
+    .Some(out)
+}
+pub fn set_glass(view: Obj, to: [f64; 4]) needs { Mac, std.Unsafe } {
+    let l = glass_in(Mac.layer(view))
+    if l.is_nil() { return }
+    let parts = glass_parts()
+    for i in 0..4u64 { Mac.set_value_at(l, Mac.real_number(Mac.number_class(), to[i]), ns("filters.$GLASS.${parts[i]}")) }
+}
+
 /// Corners as Apple draws them: the curve begins softly.
 pub fn soften(l: Obj) needs { Mac } { Mac.set_value(l, ns("continuous"), ns("cornerCurve")) }
 /// Adds the light of a layer to what is under it, as the mark in macOS's switcher does.
@@ -144,6 +171,10 @@ pub fn drawn(w: u64, h: u64, draw: Obj -> ()) -> Obj needs { Mac, std.Unsafe } {
     Mac.release(c)
     image
 }
+
+/// Words, `w` and `h` points large, drawn with `k` pixels for each. The fonts have their size in points: macOS sets the letters of
+/// a large font closer together, so one that is made larger for the pixels looks too tight.
+pub fn written(w: f64, h: f64, k: f64, draw: Obj -> ()) -> Obj needs { Mac, std.Unsafe } { drawn((w * k).round().to_u64(), (h * k).round().to_u64()) { c => Mac.scale_by(c, k, k); draw(c) } }
 
 /// A font by its family, or macOS's own for "" and its even one for "mono". `weight` is 0 for regular and 0.4 for bold.
 /// A family that is gone gives macOS's own.

@@ -14,14 +14,15 @@ priv fn number(page: str, key: str, title: str, note: str, first: str, low: u64,
 priv fn other(page: str, key: str, title: str, note: str, kind: Kind) -> Setting { let s = choice(page, key, title, note, "", []); s.kind = kind; s }
 
 /// A page of the settings window: macOS's symbol for it, how large and heavy, and the colors of its tile from top to bottom and
-/// of the symbol, on a dark Mac and a light one. `apart` leaves room above it. A tile without a color shows all of them.
+/// of the symbol, on a dark Mac and a light one. `apart` leaves room above it.
 pub struct Page { name: str, symbol: str, size: f64, weight: f64, dark: (u32, u32, u32), light: (u32, u32, u32), apart: bool }
 priv fn page(name: str, symbol: str, size: f64, weight: f64, dark: (u32, u32, u32), light: (u32, u32, u32), apart: bool) -> Page { Page { name: name.clone(), symbol: symbol.clone(), size, weight, dark, light, apart } }
 pub fn pages() -> Vec<Page> {
     [
-        page("Switcher", "paintpalette.fill", 11.5, 0.0, (0, 0, 0xffffff), (0, 0, 0xffffff), false)
+        page("General", "gearshape.fill", 12.0, 0.0, (0x808085, 0x5f5f63, 0xffffff), (0xa6a6ab, 0x8a8a8f, 0xffffff), false)
+        page("Switcher", "macwindow.on.rectangle", 11.0, 0.23, (0x5f86c9, 0x456bab, 0xffffff), (0x6f97da, 0x4f78bd, 0xffffff), false)
         page("Size & Text", "textformat", 11.0, 0.3, (0x3a3c3e, 0x161616, 0xf4f4f2), (0xf6f6f6, 0xe4e4e4, 0x4a4c50), false)
-        page("Player & Widgets", "inset.filled.bottomthird.rectangle", 11.5, 0.23, (0xde6bff, 0xb12fff, 0xffffff), (0xde6bff, 0xb12fff, 0xffffff), false)
+        page("Player & Widgets", "inset.filled.bottomthird.rectangle", 11.5, 0.23, (0x9a86cf, 0x7a66b0, 0xffffff), (0xa693dc, 0x8571bd, 0xffffff), false)
         page("Apps & Keys", "command", 12.0, 0.0, (0x6a6a68, 0x4f5152, 0xe1e1e1), (0xf2f4f4, 0xe0e2e4, 0x8a8c90), true)
     ]
 }
@@ -33,9 +34,11 @@ priv fn section(title: str, keys: Vec<str>, pictures: bool) -> Section { Section
 /// What a page shows. A setting that would change nothing now is not there: nobody has to find out why.
 pub fn sections(page: str, s: Settings) -> Vec<Section> {
     let icons = s.is("view", "icons")
+    // Permissions and the start at login are macOS's to keep.
+    if page == "General" { return [] }
     if page == "Switcher" {
         let back: Vec<str> = ["background"]
-        if s.is("background", "clear") || s.is("background", "blur") || s.is("background", "color") { back.push("color"); back.push("opacity") } else { back.push("strength") }
+        if s.is("background", "clear") || s.is("background", "blur") || s.is("background", "color") { back.push("color"); back.push("opacity") } else { back.push("liquid") }
         return [section("View", ["view"], true), section("Background", back, true), section("Position on the Screen", ["position"], true), section("", ["highlight"], false)]
     }
     if page == "Size & Text" {
@@ -91,7 +94,7 @@ pub fn all_settings() -> Vec<Setting> {
         choice("Switcher", "position", "Position", "", "center", [("center", "Center"), ("top", "Top"), ("bottom", "Bottom"), ("left", "Left"), ("right", "Right")])
         choice("Switcher", "background", "Background", "", "glass", [("glass", "macOS"), ("frosted", "Frosted"), ("clear", "Clear"), ("blur", "Blur"), ("color", "Color")])
         other("Switcher", "color", "Color", "", .Color)
-        number("Switcher", "strength", "Strength", "0% is exactly the glass of macOS.", "0", 0, 100)
+        number("Switcher", "liquid", "Glass Strength", "50% is exactly the glass of macOS.", "50", 0, 100)
         number("Switcher", "opacity", "Strength of the Color", "", "55", 0, 100)
         choice("Switcher", "highlight", "Mark on the Chosen App", "", "auto", [("auto", "Like macOS"), ("accent", "Accent Color")])
         choice("Size & Text", "size", "Overall Size", "", "medium", [("small", "S"), ("medium", "M"), ("large", "L")])
@@ -206,4 +209,12 @@ pub fn color_text(color: u32) -> str {
 pub fn wants_light(color: u32) -> bool {
     let r = ((color >> 16) & 255).to_u64(); let g = ((color >> 8) & 255).to_u64(); let b = (color & 255).to_u64()
     r * 299 + g * 587 + b * 114 < 140_000
+}
+
+/// What the glass is like at a strength from 0 to 100: how much it blurs, how far and how wide its edge bends, and how it shines.
+/// `own` is what macOS makes of it, and 50 is exactly that. Less is thinner and clearer, more is thicker and hides more.
+pub fn liquid(own: [f64; 4], strength: f64) -> [f64; 4] {
+    let t = std.num.min(strength / 50.0, 1.0)
+    let up = std.num.max(strength / 50.0 - 1.0, 0.0)
+    [own[0] * t + 24.0 * up, own[1] * t * (1.0 + 1.6 * up), own[2] * (0.4 + 0.6 * t) * (1.0 + 1.5 * up), own[3] * (0.5 + 0.5 * t) * (1.0 + up)]
 }

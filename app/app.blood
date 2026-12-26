@@ -17,7 +17,9 @@ struct App {
     /// The bundle name of each app, and the apps that the user's list keeps out.
     bundles: Map<i32, str>, hidden: Vec<i32>
     /// The user closed or quit something in the open panel, so the list may change under it. When to look what came of it.
-    live: bool, look_at: u64, prefs: Prefs, spotify: u64, spotify_says: str, stats: Stats
+    live: bool, look_at: u64, prefs: Prefs, spotify: u64, spotify_says: str, stats: Stats, access: Access
+    /// When new glass is there, and can be made as strong as the user wants it.
+    pour_at: u64
      pressed: mac.Note, ready: bool, openings: u64
 }
 
@@ -35,7 +37,7 @@ fn start_app(move options: Options) -> App needs { mac.Mac, Own, std.Unsafe } {
         dark: false, book: core.Book.new(), rows: [], choice: core.Choice.new(), store: Store { icons: Map.new<i32, u64>(), pictures: Map.new<u32, (u64, u64)>() }
         windows: [], programs: [], order: [], stale: false, check_at: 0, front_at: 0, pressed: mac.EMPTY, ready: false, openings: 0
         settings, style: Style { shape: core.shape(core.Settings.new(), false, [0.0; 6]), spot: "center", font: "", weight: 0.23 }, menu: Menu { item: mac.NIL, ears: mac.NIL, entries: [] }, player: .None
-        bundles: Map.new<i32, str>(), hidden: [], live: false, look_at: 0, prefs: no_prefs(), spotify: 0, spotify_says: "", stats: no_stats()
+        bundles: Map.new<i32, str>(), hidden: [], live: false, look_at: 0, prefs: no_prefs(), spotify: 0, spotify_says: "", stats: no_stats(), access: no_access(), pour_at: 0
     }
     measure(mut a, true)
     a.stats.next = 0
@@ -131,6 +133,7 @@ fn build_panels(mut a: App) needs { mac.Mac, std.Unsafe } {
         let s = mac.Mac.at(list, i)
         a.panels.push(build_panel(mac.Mac.frame(s), mac.Mac.backing(s), a.dark, a.options.clear, a.settings))
     }
+    a.pour_at = mac.now() + 150_000_000
     refresh(mut a)
 }
 
@@ -191,7 +194,7 @@ fn change_setting(mut a: App, key: str, value: str) needs { mac.Mac, Own, std.Un
     if key == "view" {
         if value == "windows" { if !mac.Mac.may_capture() { let _ = mac.Mac.ask_capture() } } else { drop_all_pictures(mut a) }
     }
-    if a.choice.open { relist(mut a) } else if key == "background" || key == "color" || key == "highlight" { build_panels(mut a) } else if key == "opacity" || key == "strength" { for p in a.panels { dress(p, a.dark, a.settings) }; for p in a.prefs.preview { dress(p, a.dark, a.settings) } } else {
+    if a.choice.open { relist(mut a) } else if key == "background" || key == "color" || key == "highlight" { build_panels(mut a) } else if key == "liquid" { pour_all(mut a) } else if key == "opacity" { for p in a.panels { dress(p, a.dark, a.settings) }; for p in a.prefs.preview { dress(p, a.dark, a.settings) } } else {
         refresh(mut a)
     }
     if a.prefs.is_open() && !a.prefs.busy { fill_page(mut a) }
@@ -238,17 +241,21 @@ fn turn(mut a: App) needs { mac.Mac, Own, std.Unsafe } {
     if a.front_at != 0 { next = std.num.min(next, a.front_at) }
     if a.look_at != 0 { next = std.num.min(next, a.look_at) }
     if a.stats.next != 0 { next = std.num.min(next, a.stats.next) }
-    if a.prefs.is_open() { next = std.num.min(next, now + 500_000_000) }
+    if a.pour_at != 0 { if now >= a.pour_at { a.pour_at = 0; pour_all(mut a) } else { next = std.num.min(next, a.pour_at) } }
+    follow_access(mut a, now)
+    if a.prefs.is_open() || a.access.what != 0 { next = std.num.min(next, now + 250_000_000) }
     let seconds = if next > now { (next - now).to_f64() / 1_000_000_000.0 } else { 0.0 }
     let e = mac.or_nil(mac.Mac.next_event(a.app, std.u64.MAX, mac.Mac.soon(mac.Mac.date_class(), seconds), mac.ns("kCFRunLoopDefaultMode"), true))
     if !e.is_nil() {
         let kind = mac.Mac.kind(e)
         if a.shown && (kind == 5 || kind == 1) { point(mut a, e, kind == 1) }
-        if kind != 15 && !prefs_take(mut a, e, kind) { mac.Mac.dispatch(a.app, e) }
+        if kind != 15 && !helper_take(mut a, e, kind) && !prefs_take(mut a, e, kind) { mac.Mac.dispatch(a.app, e) }
     }
     follow_window(mut a)
     mac.Mac.pool_pop(pool)
 }
+
+fn pour_all(mut a: App) needs { mac.Mac, std.Unsafe } { for p in mut a.panels { pour(mut p, a.settings) }; for p in mut a.prefs.preview { pour(mut p, a.settings) } }
 
 /// Something about apps and windows. True if the list has to be written again.
 priv fn hear_note(mut a: App, n: mac.Note) -> bool needs { mac.Mac, Own, std.Unsafe } {
@@ -489,6 +496,7 @@ priv fn show(mut a: App) needs { mac.Mac, Own, std.Unsafe } {
     }
     // Only now, when the panel is there, new numbers and pictures, and what plays.
     tick(mut a, true)
+    pour(mut a.panels[a.on], a.settings)
     if a.spotify != 0 && a.settings.is("connected", "yes") { let _ = mac.post(a.spotify, note(SPOTIFY_LOOK, 0, 0)) }
     want_pictures(mut a, 10_000_000_000)
 }

@@ -11,7 +11,7 @@ python3 tools/functions.py own app mac
 flags="$(sed -n 's/^cflags: //p' "$w/ir/MANIFEST.txt") -mno-global-merge"
 for l in "$w/ir"/*.ll; do clang $flags -c "$l" -o "${l%.ll}.o"; done
 rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-frameworks=(); for f in AppKit ApplicationServices Carbon CoreGraphics CoreMedia CoreText CoreVideo QuartzCore ScreenCaptureKit Security IOKit; do frameworks+=(-framework $f); done
+frameworks=(); for f in AppKit ApplicationServices Carbon CoreGraphics CoreMedia CoreText CoreVideo QuartzCore ScreenCaptureKit Security IOKit ServiceManagement; do frameworks+=(-framework $f); done
 clang -O2 -mmacosx-version-min=15.0 -Wl,-dead_strip "$w/ir"/*.o -lobjc "${frameworks[@]}" -o "$app/Contents/MacOS/Aorta"
 strip -x "$app/Contents/MacOS/Aorta"
 cp tools/Info.plist "$app/Contents/"; plutil -replace CFBundleVersion -string "${BUILD:-1}" "$app/Contents/Info.plist"

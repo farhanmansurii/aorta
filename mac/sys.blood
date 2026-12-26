@@ -436,11 +436,14 @@ pub shareable extern service Mac {
     @objc("setBorderWidth:") fn set_border_width(l: Obj, w: f64) // -CALayer
     @objc("setCornerRadius:") fn set_radius(l: Obj, r: f64) // -CALayer
     @objc("setOpacity:") fn set_strength(l: Obj, a: f32) // -CALayer
+    @objc("sublayers") fn sublayers(l: Obj) -> Option<Obj> // -CALayer
+    @objc("filters") fn filters(l: Obj) -> Option<Obj> // -CALayer
+    @objc("valueForKeyPath:") fn value_at(l: Obj, path: Obj) -> Option<Obj> // -CALayer
+    @objc("valueForKey:") fn value_of(o: Obj, key: Obj) -> Option<Obj> // -NSObject
     @objc("setMasksToBounds:") fn set_clips(l: Obj, on: bool) // -CALayer
     @objc("setHidden:") fn set_hidden(l: Obj, on: bool) // -CALayer -NSView
     @objc_class("CAGradientLayer") fn gradient_class() -> Obj
     @objc("setColors:") fn set_colors(l: Obj, colors: Obj) // -CAGradientLayer
-    @objc("setType:") fn set_gradient(l: Obj, kind: Obj) // -CAGradientLayer
     @objc("setStartPoint:") fn set_start(l: Obj, move p: Point) // -CAGradientLayer
     @objc("setEndPoint:") fn set_end(l: Obj, move p: Point) // -CAGradientLayer
     @objc("setShadowOpacity:") fn set_shadow(l: Obj, a: f32) // -CALayer
@@ -455,6 +458,27 @@ pub shareable extern service Mac {
     @objc("setAnimationTimingFunction:") fn set_timing(cls: Obj, curve: Obj) // +CATransaction
     @objc_class("CAMediaTimingFunction") fn curve_class() -> Obj
     @objc("functionWithName:") fn curve(cls: Obj, name: Obj) -> Obj // +CAMediaTimingFunction
+    @objc_class("CABasicAnimation") fn motion_class() -> Obj
+    @objc("animationWithKeyPath:") fn motion(cls: Obj, what: Obj) -> Obj // +CABasicAnimation
+    @objc("setFromValue:") fn set_from(m: Obj, v: Obj) // -CABasicAnimation
+    @objc("setToValue:") fn set_to(m: Obj, v: Obj) // -CABasicAnimation
+    @objc("setDuration:") fn set_lasts(m: Obj, seconds: f64) // -CABasicAnimation
+    @objc("setAutoreverses:") fn set_back(m: Obj, on: bool) // -CABasicAnimation
+    @objc("setRepeatCount:") fn set_repeats(m: Obj, n: f32) // -CABasicAnimation
+    @objc("setTimingFunction:") fn set_pace(m: Obj, curve: Obj) // -CABasicAnimation
+    @objc("addAnimation:forKey:") fn add_motion(l: Obj, m: Obj, key: Obj) // -CALayer
+
+    // the icon that one drags into System Settings, and the start at login
+    @objc_class("NSDraggingItem") fn drag_class() -> Obj
+    @objc("initWithPasteboardWriter:") fn init_drag(d: Obj, what: Obj) -> Obj // -NSDraggingItem
+    @objc("setDraggingFrame:contents:") fn set_drag(d: Obj, move f: Rect, picture: Obj) // -NSDraggingItem
+    @objc("beginDraggingSessionWithItems:event:source:") fn begin_drag(v: Obj, items: Obj, e: Obj, source: Obj) -> Obj // -NSView
+    @objc("iconForFile:") fn file_icon(w: Obj, path: Obj) -> Obj // -NSWorkspace
+    @objc_class("SMAppService") fn login_class() -> Obj
+    @objc("mainAppService") fn login_item(cls: Obj) -> Obj // +SMAppService
+    @objc("status") fn login_state(s: Obj) -> i64 // -SMAppService
+    @objc("registerAndReturnError:") fn login_on(s: Obj, error: u64) -> bool // -SMAppService
+    @objc("unregisterAndReturnError:") fn login_off(s: Obj, error: u64) -> bool // -SMAppService
     @objc("accessibilityDisplayShouldReduceMotion") fn less_motion(workspace: Obj) -> bool // -NSWorkspace
 
     // pictures and text
@@ -462,6 +486,7 @@ pub shareable extern service Mac {
     fn color_space(name: Obj) -> Obj = "CGColorSpaceCreateWithName"
     @c_symbol("kCGColorSpaceSRGB") fn srgb_name() -> std.ffi.Ptr<Obj>
     fn bitmap(to: u64, w: u64, h: u64, bits: u64, row: u64, space: Obj, info: u32) -> Option<Obj> = "CGBitmapContextCreate" // address: to
+    fn scale_by(c: Obj, x: f64, y: f64) = "CGContextScaleCTM"
     fn image_from(c: Obj) -> Option<Obj> = "CGBitmapContextCreateImage"
     fn draw_image(c: Obj, move at: Rect, image: Obj) = "CGContextDrawImage"
     fn fill_color(c: Obj, color: Obj) = "CGContextSetFillColorWithColor"
@@ -527,6 +552,7 @@ pub shareable extern service Mac {
     // starting programs
     @objc_class("NSBundle") fn bundle_class() -> Obj
     @objc("mainBundle") fn bundle(cls: Obj) -> Obj // +NSBundle
+    @objc("bundlePath") fn bundle_path(b: Obj) -> Obj // -NSBundle
     @objc("executableURL") fn program(b: Obj) -> Obj // -NSBundle
     @objc("pathForResource:ofType:") fn resource(b: Obj, name: Obj, kind: Option<Obj>) -> Option<Obj> // -NSBundle
     @objc_class("NSTask") fn task_class() -> Obj

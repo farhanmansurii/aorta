@@ -7,7 +7,6 @@ Every window, your music and your Mac's vitals, in the same Liquid Glass as macO
 
 ```sh
 brew install --cask farhanmansurii/tap/aorta
-aorta start
 ```
 
 Needs macOS 15 or later on Apple silicon. Free and open source.
@@ -49,7 +48,7 @@ The **right ⌘ and a letter** opens the app whose name starts with it, without 
 
 ![The settings window with a live preview](docs/settings.png)
 
-A live preview shows each change: view, glass and its strength, position, icon and text size, font, spacing, corners. Choose widgets for CPU, memory, battery, network, disk space and the time. Hide apps that you never switch to.
+A live preview shows each change: view, how strong the glass is, position, icon and text size, font, spacing, corners. Choose widgets for CPU, memory, battery, network, disk space and the time. Hide apps that you never switch to.
 
 ## Music
 
@@ -59,14 +58,13 @@ Connect Spotify to also get covers, and to control your phone or speakers. This 
 
 ## First start
 
-Aorta has no certificate from Apple yet, so macOS stops it once:
+1. Aorta has no certificate from Apple yet, so macOS stops it once. Click **Done**, then open System Settings → Privacy & Security, scroll down, and click **Open Anyway**.
+2. Aorta opens its settings and shows which permissions it needs. Click **Allow…**, and drag Aorta into the list that opens.
+3. Turn on **Open at Login** there, so that ⌘ Tab is Aorta's after each restart.
 
-1. Open Aorta, and click **Done**.
-2. Open System Settings → Privacy & Security, scroll down, and click **Open Anyway**.
-3. Allow Aorta under **Accessibility**. macOS 27 calls it **Device Control and Data Access**, and from 27.3 on **System & App Protection Override**.
-4. For pictures of windows, allow **Screen Recording** too. Without it, icons and the list still work.
+![The page with the permissions and the start at login](docs/general.png)
 
-Then run `aorta restart`.
+The permission for ⌘ Tab is called **Accessibility**. macOS 27 calls it **Device Control and Data Access**, and from 27.3 on **System & App Protection Override**. **Screen Recording** is only for the pictures of windows.
 
 > [!IMPORTANT]
 > Quit Aorta before you take its permission away: `aorta quit`. There are reports that keyboard and mouse can stop if a running app of this kind loses it.
@@ -83,7 +81,7 @@ The Accessibility permission is strong: it lets an app read every key. macOS has
 ## Commands
 
 ```
-aorta start | quit | restart | status | spotify | version
+aorta start | quit | restart | status | login | spotify | version
 ```
 
 ## Known limits
